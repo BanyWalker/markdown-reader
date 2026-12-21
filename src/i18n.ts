@@ -82,6 +82,7 @@ export interface Translation {
   revealFile: (fileName: string) => string;
   revealFileTitle: string;
   directoryDocuments: string;
+  loadingFiles: string;
   directorySummary: (name: string, count: number) => string;
   recentlyOpened: string;
   clear: string;
@@ -187,6 +188,7 @@ export const translations: Record<Language, Translation> = {
     revealFile: (fileName) => `在文件资源管理器中定位 ${fileName}`,
     revealFileTitle: '在文件资源管理器中定位',
     directoryDocuments: '目录文档',
+    loadingFiles: '文件加载中…',
     directorySummary: (name, count) => `目录 · ${name} · ${count}`,
     recentlyOpened: '最近打开',
     clear: '清空',
@@ -290,6 +292,7 @@ export const translations: Record<Language, Translation> = {
     revealFile: (fileName) => `Reveal ${fileName} in File Explorer`,
     revealFileTitle: 'Reveal in File Explorer',
     directoryDocuments: 'Directory documents',
+    loadingFiles: 'Loading files…',
     directorySummary: (name, count) => `Directory · ${name} · ${count}`,
     recentlyOpened: 'Recently opened',
     clear: 'Clear',

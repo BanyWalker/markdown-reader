@@ -1,4 +1,7 @@
+mod directory;
+
 use chardetng::EncodingDetector;
+use directory::{collect_reader_paths, is_plain_text_file, is_supported_text_file, DirectoryRead};
 use encoding_rs::{
     Encoding, BIG5, EUC_JP, EUC_KR, GBK, SHIFT_JIS, UTF_16BE, UTF_16LE, UTF_8, WINDOWS_1252,
 };
@@ -21,17 +24,6 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_SHARE_WRITE, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, OPEN_EXISTING,
 };
 
-const MARKDOWN_EXTENSIONS: &[&str] = &["md", "markdown", "mdx", "mdown", "mkdn"];
-const PLAIN_TEXT_EXTENSIONS: &[&str] = &["txt", "text", "log", "rst"];
-const SKIPPED_DIRECTORY_NAMES: &[&str] = &[
-    ".git",
-    "node_modules",
-    "target",
-    "dist",
-    "build",
-    "out",
-    ".tools",
-];
 const MAX_FILE_SIZE_BYTES: u64 = 25 * 1024 * 1024;
 
 #[derive(Clone, Serialize)]
@@ -53,40 +45,13 @@ struct ReaderFile {
 struct ReaderDirectory {
     directory_path: String,
     files: Vec<ReaderFile>,
+    directories: Vec<PathBuf>,
     skipped_files: u32,
 }
 
 struct PendingReaderFile(Mutex<Option<ReaderFile>>);
 struct AllowedReaderFiles(Mutex<HashSet<PathBuf>>);
 struct WatchedReaderDirectories(Mutex<HashSet<PathBuf>>);
-
-fn extension_in(path: &Path, extensions: &[&str]) -> bool {
-    path.extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| {
-            extensions
-                .iter()
-                .any(|supported| extension.eq_ignore_ascii_case(supported))
-        })
-}
-
-fn is_supported_text_file(path: &Path) -> bool {
-    extension_in(path, MARKDOWN_EXTENSIONS) || extension_in(path, PLAIN_TEXT_EXTENSIONS)
-}
-
-fn is_plain_text_file(path: &Path) -> bool {
-    extension_in(path, PLAIN_TEXT_EXTENSIONS)
-}
-
-fn should_skip_directory(path: &Path) -> bool {
-    path.file_name()
-        .and_then(|name| name.to_str())
-        .is_some_and(|name| {
-            SKIPPED_DIRECTORY_NAMES
-                .iter()
-                .any(|skipped| name.eq_ignore_ascii_case(skipped))
-        })
-}
 
 struct DecodedReaderText {
     content: String,
@@ -299,7 +264,8 @@ fn file_modified_at(metadata: &fs::Metadata) -> f64 {
 #[tauri::command]
 fn get_reader_file_modified_at(file_path: String) -> Result<f64, String> {
     let path = PathBuf::from(file_path);
-    let metadata = fs::metadata(&path).map_err(|_| "Unable to read the current file metadata.".to_string())?;
+    let metadata =
+        fs::metadata(&path).map_err(|_| "Unable to read the current file metadata.".to_string())?;
     if !metadata.is_file() {
         return Err("The selected path is not a file.".to_string());
     }
@@ -465,36 +431,6 @@ fn write_reader_file(
     write_result
 }
 
-fn collect_reader_files(directory: &Path, files: &mut Vec<PathBuf>) -> Result<(), String> {
-    let mut pending_directories = vec![directory.to_path_buf()];
-    let mut is_root = true;
-
-    while let Some(current_directory) = pending_directories.pop() {
-        let entries = match fs::read_dir(&current_directory) {
-            Ok(entries) => entries,
-            Err(_) if is_root => {
-                return Err("Unable to read the selected directory.".to_string());
-            }
-            Err(_) => continue,
-        };
-        is_root = false;
-
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let Ok(file_type) = entry.file_type() else {
-                continue;
-            };
-            if file_type.is_dir() && !should_skip_directory(&path) {
-                pending_directories.push(path);
-            } else if file_type.is_file() && is_supported_text_file(&path) {
-                files.push(path);
-            }
-        }
-    }
-
-    Ok(())
-}
-
 fn watch_reader_directory(app: &tauri::AppHandle, directory: &Path) {
     let Ok(canonical_directory) = directory.canonicalize() else {
         return;
@@ -558,7 +494,8 @@ fn watch_reader_directory(app: &tauri::AppHandle, directory: &Path) {
                     if did_receive_change == 0 {
                         break;
                     }
-                    if let Err(error) = event_app.emit("reader-directory-changed", &event_directory) {
+                    if let Err(error) = event_app.emit("reader-directory-changed", &event_directory)
+                    {
                         eprintln!("Unable to notify the reader about a directory change: {error}");
                     }
                 }
@@ -609,35 +546,30 @@ fn open_reader_path(app: tauri::AppHandle, file_path: String) -> Result<ReaderFi
 fn read_reader_directory(
     app: &tauri::AppHandle,
     directory: PathBuf,
+    mode: DirectoryRead,
 ) -> Result<ReaderDirectory, String> {
-    if !directory.is_dir() {
-        return Err("The selected directory does not exist.".to_string());
+    // The root watcher and asset scope already cover all descendants.
+    if !matches!(mode, DirectoryRead::Child) {
+        if !directory.is_dir() {
+            return Err("The selected directory does not exist.".to_string());
+        }
+        watch_reader_directory(app, &directory);
+        app.asset_protocol_scope()
+            .allow_directory(&directory, true)
+            .map_err(|_| "Unable to allow local images in this document directory.".to_string())?;
     }
 
-    watch_reader_directory(app, &directory);
-
-    app.asset_protocol_scope()
-        .allow_directory(&directory, true)
-        .map_err(|_| "Unable to allow local images in this document directory.".to_string())?;
-
-    let mut paths = Vec::new();
-    collect_reader_files(&directory, &mut paths)?;
-    paths.sort_by_key(|path| path.to_string_lossy().to_lowercase());
-    if paths.is_empty() {
-        return Err("No Markdown files were found in the selected directory.".to_string());
-    }
-
+    let (paths, directories) = collect_reader_paths(&directory, &mode)?;
     let mut files = Vec::with_capacity(paths.len());
     let mut skipped_files = 0;
     for path in paths {
-        register_reader_file(app, &path)?;
-        match read_reader_file(path) {
+        match register_reader_file(app, &path).and_then(|_| read_reader_file(path)) {
             Ok(file) => files.push(file),
             Err(_) => skipped_files += 1,
         }
     }
 
-    if files.is_empty() {
+    if files.is_empty() && matches!(mode, DirectoryRead::Recursive) {
         return Err(
             "No readable Markdown or text files were found in the selected directory.".to_string(),
         );
@@ -646,25 +578,53 @@ fn read_reader_directory(
     Ok(ReaderDirectory {
         directory_path: directory.to_string_lossy().to_string(),
         files,
+        directories,
         skipped_files,
     })
 }
 
-#[tauri::command]
-fn open_reader_directory(app: tauri::AppHandle) -> Result<Option<ReaderDirectory>, String> {
-    FileDialog::new()
-        .set_title("Open Markdown directory")
-        .pick_folder()
-        .map(|directory| read_reader_directory(&app, directory))
-        .transpose()
+async fn scan_directory(
+    app: tauri::AppHandle,
+    directory: PathBuf,
+    mode: DirectoryRead,
+) -> Result<ReaderDirectory, String> {
+    tauri::async_runtime::spawn_blocking(move || read_reader_directory(&app, directory, mode))
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
-fn load_reader_directory(
+async fn open_reader_directory(app: tauri::AppHandle) -> Result<Option<ReaderDirectory>, String> {
+    let directory = FileDialog::new()
+        .set_title("Open Markdown directory")
+        .pick_folder();
+    match directory {
+        Some(path) => scan_directory(app, path, DirectoryRead::Recursive)
+            .await
+            .map(Some),
+        None => Ok(None),
+    }
+}
+
+#[tauri::command]
+async fn load_reader_directory(
     app: tauri::AppHandle,
     directory_path: String,
 ) -> Result<ReaderDirectory, String> {
-    read_reader_directory(&app, PathBuf::from(directory_path))
+    scan_directory(app, directory_path.into(), DirectoryRead::Recursive).await
+}
+
+#[tauri::command]
+async fn load_reader_directory_level(
+    app: tauri::AppHandle,
+    directory_path: String,
+    opened_file_path: Option<PathBuf>,
+) -> Result<ReaderDirectory, String> {
+    let mode = match opened_file_path {
+        Some(path) => DirectoryRead::FirstLevel(path),
+        None => DirectoryRead::Child,
+    };
+    scan_directory(app, directory_path.into(), mode).await
 }
 
 #[tauri::command]
@@ -746,6 +706,7 @@ pub fn run() {
             open_reader_path,
             open_reader_directory,
             load_reader_directory,
+            load_reader_directory_level,
             save_reader_file,
             get_reader_file_modified_at,
             take_startup_reader_file

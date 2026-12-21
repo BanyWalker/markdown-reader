@@ -13,5 +13,6 @@ interface MarkdownFile {
 interface MarkdownDirectory {
   directoryPath: string;
   files: MarkdownFile[];
+  directories: string[];
   skippedFiles: number;
 }

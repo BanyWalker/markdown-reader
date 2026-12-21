@@ -6,6 +6,7 @@ import { openUrl, revealItemInDir } from '@tauri-apps/plugin-opener';
 import { availableMonitors, getCurrentWindow } from '@tauri-apps/api/window';
 import { renderMarkdown, renderPlainText, trimLinkPunctuation, type TableOfContentsItem } from './markdown';
 import { renderVisualPreviews } from './previews';
+import { createDirectoryLoader, type DirectoryResult, type PendingDirectory } from './directoryLoader';
 import { getSavedLanguage, languageStorageKey, translations, type Language, type Translation } from './i18n';
 
 type Theme = 'light' | 'dark' | 'wood' | 'white';
@@ -52,7 +53,28 @@ interface DocumentTab {
 interface DirectoryProject {
   directoryPath: string;
   files: MarkdownFile[];
+  pending: PendingDirectory[];
   revealActiveDirectory: boolean;
+}
+
+function applyDirectoryResults(project: DirectoryProject, results: Map<PendingDirectory, DirectoryResult>): DirectoryProject {
+  const ready = project.pending.flatMap((request) => results.get(request) ?? []);
+  if (!ready.length) return project;
+
+  // A nested document can be opened directly while its ancestors are still loading.
+  const files = new Map(ready.flatMap((result) => result.files).map((file) => [normalizeFilePath(file.filePath), file]));
+  const children = new Map(ready.flatMap((result) => result.children).map((child) => [normalizeFilePath(child.path), child]));
+  const pending = project.pending.filter((request) => !results.has(request));
+  for (const request of project.pending) children.delete(normalizeFilePath(request.path));
+  for (const file of project.files) {
+    files.delete(normalizeFilePath(file.filePath));
+    if (children.size) children.delete(normalizeFilePath(file.directoryPath));
+  }
+  return {
+    ...project,
+    files: files.size ? [...project.files, ...files.values()] : project.files,
+    pending: [...pending, ...children.values()]
+  };
 }
 
 interface TabContextMenu {
@@ -331,6 +353,17 @@ function App() {
   const [tabs, setTabs] = useState<DocumentTab[]>([]);
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
   const [directoryProjects, setDirectoryProjects] = useState<DirectoryProject[]>([]);
+  const [directoryLoader] = useState(() => createDirectoryLoader(
+    ({ path, openedFilePath }) => invoke<MarkdownDirectory>('load_reader_directory_level', {
+      directoryPath: path, openedFilePath
+    }),
+    (results) => {
+      const byRequest = new Map(results.map((result) => [result.request, result]));
+      setDirectoryProjects((projects) => projects.map((project) => applyDirectoryResults(project, byRequest)));
+      const skipped = results.reduce((count, result) => count + result.skippedFiles, 0);
+      if (skipped) showToast(translations[getSavedLanguage()].skippedFiles(skipped));
+    }
+  ));
   const [history, setHistory] = useState<HistoryEntry[]>(getSavedHistory);
   const [theme, setTheme] = useState<Theme>(getSavedTheme);
   const [language, setLanguage] = useState<Language>(getSavedLanguage);
@@ -719,7 +752,7 @@ function App() {
     }
   }
 
-  function upsertDirectoryProject(directoryPath: string, files: MarkdownFile[], revealActiveDirectory: boolean) {
+  function upsertDirectoryProject(directoryPath: string, files: MarkdownFile[], revealActiveDirectory: boolean, pending: PendingDirectory[] = []) {
     const id = normalizeFilePath(directoryPath);
     setDirectoryProjects((current) => {
       const parentProject = current
@@ -729,19 +762,20 @@ function App() {
 
       if (parentProject) {
         const mergedFiles = mergeDirectoryFiles(parentProject.files, files, directoryPath);
+        const mergedPending = parentProject.pending.filter(({ path }) => normalizeFilePath(path) !== id && !isDirectoryWithin(path, directoryPath));
         const parentId = normalizeFilePath(parentProject.directoryPath);
         next = current
           .filter((project) => !isDirectoryWithin(project.directoryPath, parentProject.directoryPath))
           .map((project) => normalizeFilePath(project.directoryPath) === parentId
-            ? { ...project, files: mergedFiles, revealActiveDirectory: project.revealActiveDirectory || revealActiveDirectory }
+            ? { ...project, files: mergedFiles, pending: [...mergedPending, ...pending], revealActiveDirectory: project.revealActiveDirectory || revealActiveDirectory }
             : project);
       } else {
         const withoutChildren = current.filter((project) => !isDirectoryWithin(project.directoryPath, directoryPath));
         const existing = withoutChildren.find((project) => normalizeFilePath(project.directoryPath) === id);
         next = existing ? withoutChildren.map((project) => normalizeFilePath(project.directoryPath) === id
-          ? { ...project, files, revealActiveDirectory: project.revealActiveDirectory || revealActiveDirectory }
+          ? { ...project, files, pending, revealActiveDirectory: project.revealActiveDirectory || revealActiveDirectory }
           : project)
-          : [...withoutChildren, { directoryPath, files, revealActiveDirectory }];
+          : [...withoutChildren, { directoryPath, files, pending, revealActiveDirectory }];
       }
       directoryProjectsRef.current = next;
       return next;
@@ -780,30 +814,13 @@ function App() {
     }, directoryRefreshDelayMs));
   }
 
-  async function openSingleFile(readerFile: MarkdownFile, shouldRecord = true) {
-    let activeFile = readerFile;
-    let loadedDirectory = false;
-    try {
-      const directory = await invoke<MarkdownDirectory>('load_reader_directory', {
-        directoryPath: readerFile.directoryPath
-      });
-      const matchingFile = directory.files.find((item) => item.filePath === readerFile.filePath);
-      if (matchingFile) {
-        activeFile = matchingFile;
-        upsertDirectoryProject(directory.directoryPath, directory.files, true);
-        if (directory.skippedFiles > 0) {
-          showToast(t.skippedFiles(directory.skippedFiles), 'info');
-        }
-        loadedDirectory = true;
-      }
-    } catch {
-    }
-    if (!loadedDirectory) upsertDirectoryProject(readerFile.directoryPath, [readerFile], true);
+  function openSingleFile(readerFile: MarkdownFile, shouldRecord = true) {
     setSidebarTab('directory');
-    openTabNow(activeFile, false);
-    if (shouldRecord) {
-      recordHistory({ path: readerFile.filePath, name: readerFile.fileName, kind: 'file' });
-    }
+    openTabNow(readerFile, shouldRecord);
+    const { directoryPath, filePath } = readerFile;
+    const id = normalizeFilePath(filePath);
+    if (directoryProjectsRef.current.some((project) => project.files.some((item) => normalizeFilePath(item.filePath) === id))) return;
+    upsertDirectoryProject(directoryPath, [readerFile], true, [{ path: directoryPath, openedFilePath: filePath }]);
   }
 
   function saveSessionState(viewModeOverride = viewMode, sidebarTabOverride = sidebarTab) {
@@ -839,7 +856,7 @@ function App() {
       try {
         const readerFile = await invoke<MarkdownFile>('open_reader_path', { filePath });
         if (saved.directoryPaths.length) openTabNow(readerFile, false);
-        else await openSingleFile(readerFile, false);
+        else openSingleFile(readerFile, false);
       } catch {
       }
     }
@@ -875,7 +892,7 @@ function App() {
     setIsOpening(true);
     try {
       const selectedFile = await invoke<MarkdownFile | null>('open_reader_file');
-      if (selectedFile) await openSingleFile(selectedFile);
+      if (selectedFile) openSingleFile(selectedFile);
     } catch (error) {
       showToast(error instanceof Error ? error.message : t.cannotOpenFile, 'error');
     } finally {
@@ -911,7 +928,7 @@ function App() {
         displayDirectory(directory);
       } else {
         const readerFile = await invoke<MarkdownFile>('open_reader_path', { filePath: entry.path });
-        await openSingleFile(readerFile);
+        openSingleFile(readerFile);
       }
     } catch (error) {
       showToast(error instanceof Error ? error.message : t.historyPathUnavailable, 'error');
@@ -1449,7 +1466,7 @@ function App() {
       const startupFile = await invoke<MarkdownFile | null>('take_startup_reader_file');
       if (startupFile) {
         sessionStateReadyRef.current = true;
-        await openSingleFile(startupFile);
+        openSingleFile(startupFile);
         saveSessionState();
         return;
       }
@@ -1612,6 +1629,12 @@ function App() {
   }, [runningInTauri]);
 
   useEffect(() => {
+    directoryLoader.update(directoryProjects.flatMap((project) => project.pending));
+  }, [directoryLoader, directoryProjects]);
+
+  useEffect(() => () => directoryLoader.dispose(), [directoryLoader]);
+
+  useEffect(() => {
     if (!runningInTauri) return;
     let isDisposed = false;
     let removeDirectoryChangeListener: (() => void) | undefined;
@@ -1700,7 +1723,7 @@ function App() {
               <button className={sidebarTab === 'recent' ? 'sidebar-tab active' : 'sidebar-tab'} type="button" role="tab" aria-selected={sidebarTab === 'recent'} onClick={() => setSidebarTab('recent')}>{t.recent}</button>
             </div>
             {sidebarTab === 'directory' ? <>
-              {directoryProjects.length ? <div className="directory-projects">{directoryProjects.map((project) => <FileList key={normalizeFilePath(project.directoryPath)} files={project.files} directoryName={project.directoryPath.split(/[\\/]/).filter(Boolean).pop() ?? project.directoryPath} directoryPath={project.directoryPath} activePath={file?.filePath} revealActiveDirectory={project.revealActiveDirectory} onSelect={selectFile} onReveal={revealFileInExplorer} t={t} />)}</div> : <p className="toc-empty">{t.openFolderToViewDocuments}</p>}
+              {directoryProjects.length ? <div className="directory-projects">{directoryProjects.map((project) => <FileList key={normalizeFilePath(project.directoryPath)} {...project} activePath={file?.filePath} onSelect={selectFile} onReveal={revealFileInExplorer} onExpand={directoryLoader.prioritize} t={t} />)}</div> : <p className="toc-empty">{t.openFolderToViewDocuments}</p>}
             </> : null}
             {sidebarTab === 'outline' ? <nav className="toc sidebar-toc" aria-label={t.documentOutline}>
               <span className="eyebrow">{t.outline}</span>
@@ -1772,6 +1795,7 @@ function App() {
 interface DirectoryTreeNode {
   name: string;
   path: string;
+  request?: PendingDirectory;
   directories: DirectoryTreeNode[];
   files: MarkdownFile[];
 }
@@ -1779,12 +1803,7 @@ interface DirectoryTreeNode {
 function getRelativeFilePath(filePath: string, directoryPath: string) {
   const separator = directoryPath.includes('\\') ? '\\' : '/';
   const prefix = directoryPath.replace(/[\\/]$/, '') + separator;
-  return filePath.startsWith(prefix) ? filePath.slice(prefix.length) : filePath;
-}
-
-function getRelativePath(file: MarkdownFile, directoryPath: string) {
-  const relativePath = getRelativeFilePath(file.filePath, directoryPath);
-  return relativePath === file.filePath ? file.fileName : relativePath;
+  return normalizeFilePath(filePath).startsWith(normalizeFilePath(prefix)) ? filePath.slice(prefix.length) : filePath;
 }
 
 function isFileInsideDotDirectory(file: MarkdownFile, directoryPath: string) {
@@ -1821,25 +1840,37 @@ function getDefaultDirectoryFile(files: MarkdownFile[], directoryPath: string) {
     }, undefined);
 }
 
-function buildDirectoryTree(files: MarkdownFile[], directoryPath: string): DirectoryTreeNode {
+function buildDirectoryTree(files: MarkdownFile[], pending: PendingDirectory[], directoryPath: string): DirectoryTreeNode {
   const root: DirectoryTreeNode = { name: '', path: '', directories: [], files: [] };
   const directoriesByPath = new Map<string, DirectoryTreeNode>();
-  for (const file of files) {
-    const parts = getRelativePath(file, directoryPath).split(/[\\/]/).filter(Boolean);
-    const directoryParts = parts.slice(0, -1);
+  const byDirectory = new Map([[normalizeFilePath(directoryPath), root]]);
+  function findDirectory(absolutePath: string) {
+    const id = normalizeFilePath(absolutePath);
+    const existing = byDirectory.get(id);
+    if (existing) return existing;
+    const directoryParts = getRelativeFilePath(absolutePath, directoryPath).split(/[\\/]/).filter(Boolean);
     let current = root;
     let path = '';
     directoryParts.forEach((part) => {
       path = path ? `${path}/${part}` : part;
-      let child = directoriesByPath.get(path);
+      const key = normalizeFilePath(path);
+      let child = directoriesByPath.get(key);
       if (!child) {
         child = { name: part, path, directories: [], files: [] };
         current.directories.push(child);
-        directoriesByPath.set(path, child);
+        directoriesByPath.set(key, child);
       }
       current = child;
     });
-    current.files.push(file);
+    byDirectory.set(id, current);
+    return current;
+  }
+  for (const file of files) findDirectory(file.directoryPath).files.push(file);
+  for (const request of pending) findDirectory(request.path).request = request;
+  // Replies may arrive in any order. Keep folder positions stable as they finish.
+  for (const node of [root, ...directoriesByPath.values()]) {
+    node.directories.sort((a, b) => a.name.localeCompare(b.name));
+    node.files.sort((a, b) => a.fileName.localeCompare(b.fileName));
   }
   return root;
 }
@@ -1857,11 +1888,20 @@ function getInitialExpandedDirectories(directoryPath: string, activePath: string
   return expansion;
 }
 
-function FileList({ files, directoryName, directoryPath, activePath, revealActiveDirectory, onSelect, onReveal, t }: { files: MarkdownFile[]; directoryName: string; directoryPath: string; activePath?: string; revealActiveDirectory: boolean; onSelect: (file: MarkdownFile) => void; onReveal: (file: MarkdownFile) => void; t: Translation; }) {
+interface FileListProps extends DirectoryProject {
+  activePath?: string;
+  onSelect: (file: MarkdownFile) => void;
+  onReveal: (file: MarkdownFile) => void;
+  onExpand: (request: PendingDirectory) => void;
+  t: Translation;
+}
+
+function FileList({ files, pending, directoryPath, activePath, revealActiveDirectory, onSelect, onReveal, onExpand, t }: FileListProps) {
+  const directoryName = directoryPath.split(/[\\/]/).filter(Boolean).pop() ?? directoryPath;
   const [expandedDirectories, setExpandedDirectories] = useState<Record<string, boolean>>(() => getInitialExpandedDirectories(directoryPath, activePath, revealActiveDirectory));
   const activeFileRef = useRef<HTMLDivElement>(null);
   const expansionSignatureRef = useRef('');
-  const tree = useMemo(() => buildDirectoryTree(files, directoryPath), [files, directoryPath]);
+  const tree = useMemo(() => buildDirectoryTree(files, pending, directoryPath), [files, pending, directoryPath]);
 
   useEffect(() => {
     const signature = `${normalizeFilePath(directoryPath)}:${revealActiveDirectory ? 'active' : 'directory'}`;
@@ -1876,11 +1916,12 @@ function FileList({ files, directoryName, directoryPath, activePath, revealActiv
       activeFileRef.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [activePath, expandedDirectories, revealActiveDirectory, tree]);
+  }, [activePath, expandedDirectories, revealActiveDirectory, tree.request]);
 
-  function toggleDirectory(path: string) {
+  function toggleDirectory({ path, request }: DirectoryTreeNode) {
+    if (request && !expandedDirectories[path]) onExpand(request);
     setExpandedDirectories((current) => {
-      const next = { ...current, [path]: !(current[path] ?? false) };
+      const next = { ...current, [path]: !(current[path] ?? (path === '')) };
       saveDirectoryExpansions(directoryPath, next);
       return next;
     });
@@ -1894,15 +1935,34 @@ function FileList({ files, directoryName, directoryPath, activePath, revealActiv
     });
   }
 
-  function renderDirectories(nodes: DirectoryTreeNode[], level: number): ReactNode {
-    return nodes.map((node) => {
-      const isExpanded = expandedDirectories[node.path] ?? false;
-      return <div className="directory-node" key={node.path}><button className="directory-item" style={{ paddingLeft: `${level * directoryIndentSize}px` }} type="button" onClick={() => toggleDirectory(node.path)} aria-expanded={isExpanded} title={node.path}><span className={isExpanded ? 'directory-chevron expanded' : 'directory-chevron'} aria-hidden="true" /><FolderIcon /><span>{node.name}</span></button>{isExpanded ? <div className="directory-children">{renderDirectories(node.directories, level + 1)}{renderFiles(node.files, level + 1)}</div> : null}</div>;
-    });
+  function renderChildren(parent: DirectoryTreeNode, level: number): ReactNode {
+    return <div className="directory-children">
+      {parent.directories.map((node) => {
+        const isExpanded = expandedDirectories[node.path] ?? false;
+        return <div className="directory-node" key={node.path}>
+          <button className="directory-item" style={{ paddingLeft: level * directoryIndentSize }} type="button" onClick={() => toggleDirectory(node)} aria-expanded={isExpanded} title={node.path}>
+            <span className={isExpanded ? 'directory-chevron expanded' : 'directory-chevron'} aria-hidden="true" /><FolderIcon /><span>{node.name}</span>
+          </button>
+          {isExpanded ? renderChildren(node, level + 1) : null}
+        </div>;
+      })}
+      {renderFiles(parent.files, level)}
+      {parent.request ? <div className="directory-loading" role="status" style={{ paddingLeft: directoryIconOffset + (level - 1) * directoryIndentSize }}>{t.loadingFiles}</div> : null}
+    </div>;
   }
 
   const isRootExpanded = expandedDirectories[''] ?? true;
-  return <section className={isRootExpanded ? 'file-list' : 'file-list collapsed'} aria-label={t.directoryDocuments}><span className="eyebrow file-list-heading" title={directoryName}>{t.directorySummary(directoryName, files.length)}</span><div className="file-list-items"><div className="directory-node directory-tree-root"><button className="directory-item directory-root" type="button" onClick={() => toggleDirectory('')} aria-expanded={isRootExpanded} title={directoryPath}><span className={isRootExpanded ? 'directory-chevron expanded' : 'directory-chevron'} aria-hidden="true" /><FolderIcon /><span title={directoryName}>{directoryName}</span></button>{isRootExpanded ? <div className="directory-children">{renderDirectories(tree.directories, 1)}{renderFiles(tree.files, 1)}</div> : null}</div></div></section>;
+  return <section className={isRootExpanded ? 'file-list' : 'file-list collapsed'} aria-label={t.directoryDocuments}>
+    <span className="eyebrow file-list-heading" title={directoryName}>{t.directorySummary(directoryName, files.length)}</span>
+    <div className="file-list-items">
+      <div className="directory-node directory-tree-root">
+        <button className="directory-item directory-root" type="button" onClick={() => toggleDirectory(tree)} aria-expanded={isRootExpanded} title={directoryPath}>
+          <span className={isRootExpanded ? 'directory-chevron expanded' : 'directory-chevron'} aria-hidden="true" /><FolderIcon /><span title={directoryName}>{directoryName}</span>
+        </button>
+        {isRootExpanded ? renderChildren(tree, 1) : null}
+      </div>
+    </div>
+  </section>;
 }
 
 function RecentHistory({ history, isOpening, onOpen, onRemove, onClear, language, t }: { history: HistoryEntry[]; isOpening: boolean; onOpen: (entry: HistoryEntry) => void; onRemove: (path: string) => void; onClear: () => void; language: Language; t: Translation; }) {
