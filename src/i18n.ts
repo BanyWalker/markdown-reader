@@ -1,4 +1,5 @@
-export const accentColors = ['indigo', 'blue', 'teal', 'purple', 'clay'] as const;
+// These keys also identify the user's saved color preference.
+export const accentColors = ['indigo', 'blue', 'teal', 'purple', 'rose', 'clay'] as const;
 export type Accent = typeof accentColors[number];
 export type Language = 'zh-CN' | 'en';
 
@@ -129,7 +130,7 @@ export const translations: Record<Language, Translation> = {
     increaseFontSize: '增大字号',
     theme: '主题',
     accent: '强调色',
-    accentLabels: { indigo: '靛蓝', blue: '湖蓝', teal: '松绿', purple: '紫罗兰', clay: '陶棕' },
+    accentLabels: { indigo: '雾蓝', blue: '浅青', teal: '薄荷绿', purple: '藤紫', rose: '樱粉', clay: '杏色' },
     selectTheme: '选择主题',
     themeLight: '暖白',
     themeDark: '深色',
@@ -242,7 +243,7 @@ export const translations: Record<Language, Translation> = {
     increaseFontSize: 'Increase font size',
     theme: 'Theme',
     accent: 'Accent',
-    accentLabels: { indigo: 'Indigo', blue: 'Blue', teal: 'Teal', purple: 'Violet', clay: 'Clay' },
+    accentLabels: { indigo: 'Mist blue', blue: 'Aqua', teal: 'Mint', purple: 'Wisteria', rose: 'Blossom', clay: 'Apricot' },
     selectTheme: 'Select theme',
     themeLight: 'Warm',
     themeDark: 'Dark',

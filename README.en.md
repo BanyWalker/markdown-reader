@@ -6,7 +6,7 @@ A lightweight Markdown reader for Windows. Built with Tauri 2, React, and TypeSc
 
 If you are looking for a simple, free Markdown reader focused on local files, give MD Reader a try. The project is currently maintained by the author as a personal, interest-driven project. Feature suggestions and feedback are welcome through the contact details at the end of this document.
 
-> Current version: `0.1.15`
+> Current version: `0.1.16`
 
 [简体中文](README.md)
 
@@ -33,7 +33,7 @@ If you are looking for a simple, free Markdown reader focused on local files, gi
 
 - **Local-first**: Open a file and start reading while the sidebar loads its folder in the background. You can also open an entire folder at once. Directory contents refresh automatically when files change.
 - **Navigation**: Hover over the short lines to the right of the text to preview the outline. Move away to dismiss it, or click the lines to search, fold, or jump to headings. Pin the floating outline to reserve space for it beside the text. It stays pinned across documents and restarts. Click the pin again to collapse it.
-- **Reading preferences**: Switch between reading and source views, adjust the font size, and pair any of four themes with five accent colors. The default accent is indigo.
+- **Reading preferences**: Switch between reading and source views, adjust the font size, and pair any of four themes with six pastel accents. The default accent is mist blue.
 - **Markdown extensions**: Supports GFM tables, task lists, strikethrough, footnotes, emoji, alert containers, subscript, superscript, math formulas, and syntax highlighting.
 - **Chart previews**: Built-in ECharts and Mermaid previews. A failure in one chart does not affect the rest of the document.
 - **Source editing**: Edit Markdown or text files in common encodings, save explicitly, and get notified about unsaved changes. The original encoding, BOM, and line-ending style are preserved when saving.
@@ -112,7 +112,7 @@ When switching files or folders, or closing the window, the application offers �
 
 ## Download and installation
 
-Latest version (`0.1.15`): [Download the Windows x64 installer](./release/MD-Reader-latest-x64-setup.exe). Every successful build updates this fixed filename and adds a non-overwritable versioned archive named `MD-Reader-<version>-x64-setup.exe` in `release/`; earlier versioned archives are retained. After an official release, it will also be synchronized to GitHub Releases (or the release channel configured for the project).
+Latest version (`0.1.16`): [Download the Windows x64 installer](./release/MD-Reader-latest-x64-setup.exe). Every successful build updates this fixed filename and adds a non-overwritable versioned archive named `MD-Reader-<version>-x64-setup.exe` in `release/`; earlier versioned archives are retained. After an official release, it will also be synchronized to GitHub Releases (or the release channel configured for the project).
 
 The installer uses the Windows x64 NSIS format. Windows 11 usually includes WebView2. If WebView2 Runtime is not installed, install it first through an official Microsoft channel.
 

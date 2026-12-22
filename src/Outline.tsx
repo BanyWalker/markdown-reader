@@ -35,23 +35,41 @@ const maxMarks = 15;
 export function Outline(props: OutlineProps) {
   const { mode, setMode, toggleRef, items, activeId, onClose, t } = props;
   const hoverTimer = useRef<number | undefined>(undefined);
+  const panelRef = useRef<HTMLElement>(null);
+  const [lastMode, setLastMode] = useState(mode);
+  const panelMode = mode === 'closed' ? lastMode : mode;
   const current = useMemo(() => Math.max(0, items.findIndex((item) => item.id === activeId)), [items, activeId]);
   // Keep the active heading visible without building a second full outline for long documents.
   const start = Math.max(0, Math.min(current - Math.floor(maxMarks / 2), items.length - maxMarks));
 
   useLayoutEffect(() => () => window.clearTimeout(hoverTimer.current), [mode]);
 
-  if (mode === 'closed' && !items.length) return null;
-  return <div className="outline-shell" data-mode={mode}
+  useLayoutEffect(() => {
+    // Keep the panel at its previous position until its exit transitions finish.
+    // Reopening cancels this cleanup and lets CSS reverse the transition in place.
+    const transitions = mode === 'closed' ? panelRef.current?.getAnimations() : null;
+    if (!transitions?.length) {
+      setLastMode(mode);
+      return;
+    }
+    let cancelled = false;
+    void Promise.allSettled(transitions.map((animation) => animation.finished)).then(() => {
+      if (!cancelled) setLastMode('closed');
+    });
+    return () => { cancelled = true; };
+  }, [mode]);
+
+  if (panelMode === 'closed' && !items.length) return null;
+  return <div className="outline-shell" data-mode={mode} data-pinned={panelMode === 'pinned'}
     onPointerEnter={(event) => {
       window.clearTimeout(hoverTimer.current);
       if (mode === 'closed' && event.pointerType === 'mouse' && !event.buttons) {
-        hoverTimer.current = window.setTimeout(() => setMode('preview'), 110);
+        hoverTimer.current = window.setTimeout(() => setMode('preview'), panelMode === 'closed' ? 80 : 0);
       }
     }}
     onPointerLeave={() => {
       window.clearTimeout(hoverTimer.current);
-      if (mode === 'preview') hoverTimer.current = window.setTimeout(() => setMode('closed'), 220);
+      if (mode === 'preview') hoverTimer.current = window.setTimeout(() => setMode('closed'), 140);
     }}>
     {mode !== 'pinned' && items.length > 0 ? <button type="button" ref={toggleRef} className="outline-toggle"
       aria-label={t.documentOutline} aria-keyshortcuts="Alt+3" aria-expanded={mode !== 'closed'}
@@ -60,13 +78,18 @@ export function Outline(props: OutlineProps) {
         <span key={item.id} aria-hidden="true" data-level={item.level} className={start + index === current ? 'current' : ''} />
       )}
     </button> : null}
-    {mode !== 'closed' ? <OutlinePanel {...props} /> : null}
+    {panelMode !== 'closed' ? <OutlinePanel {...props} panelRef={panelRef} pinned={panelMode === 'pinned'} /> : null}
   </div>;
 }
 
-function OutlinePanel({ items, activeId, mode, setMode, onSelect, onClose, inputRef, onBackToTop, t }: OutlineProps) {
+interface PanelProps extends OutlineProps {
+  panelRef: RefObject<HTMLElement | null>;
+  pinned: boolean;
+}
+
+function OutlinePanel({ items, activeId, mode, setMode, onSelect, onClose, inputRef, onBackToTop, t, panelRef, pinned }: PanelProps) {
   const [query, setQuery] = useState('');
-  const pinned = mode === 'pinned';
+  const pinOrigin = useRef<DOMRect | null>(null);
   const pinLabel = pinned ? t.unpinOutline : t.pinOutline;
   const [collapsed, setCollapsed] = useState(() => new Set<string>());
   const listRef = useRef<HTMLOListElement>(null);
@@ -87,6 +110,19 @@ function OutlinePanel({ items, activeId, mode, setMode, onSelect, onClose, input
   const folded = foldable.every((section) =>
     collapsed.has(section.id) || section.ancestors.some((id) => collapsed.has(id)));
   const foldLabel = folded ? t.expandAll : t.collapseAll;
+
+  useLayoutEffect(() => {
+    const from = pinOrigin.current;
+    const panel = panelRef.current;
+    pinOrigin.current = null;
+    if (!pinned || !from || !panel || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const to = panel.getBoundingClientRect();
+    const move = panel.animate(
+      [{ translate: `${from.right - to.right}px ${from.top - to.top}px` }, { translate: '0 0' }],
+      { duration: 210, easing: 'cubic-bezier(.2,.8,.2,1)' }
+    );
+    return () => move.cancel();
+  }, [pinned, panelRef]);
 
   useLayoutEffect(() => {
     const list = listRef.current;
@@ -135,7 +171,7 @@ function OutlinePanel({ items, activeId, mode, setMode, onSelect, onClose, input
     else (index < 0 ? buttons.at(-1) : buttons[index - 1])?.focus();
   }
 
-  return <nav className="outline" aria-label={t.documentOutline} onKeyDown={handleKey}
+  return <nav ref={panelRef} className="outline" aria-label={t.documentOutline} inert={mode === 'closed'} onKeyDown={handleKey}
     onFocus={() => { if (mode === 'preview') setMode('open'); }}>
     <div className="outline-header">
       <strong>{t.documentOutline}</strong>
@@ -145,7 +181,11 @@ function OutlinePanel({ items, activeId, mode, setMode, onSelect, onClose, input
         <Icon name={folded ? 'expand' : 'collapse'} />
       </button> : null}
       <button className="icon-button outline-pin" type="button" aria-pressed={pinned}
-        aria-label={pinLabel} title={pinLabel} onClick={() => pinned ? onClose() : setMode('pinned')}>
+        aria-label={pinLabel} title={pinLabel} onClick={() => {
+          if (pinned) return onClose();
+          pinOrigin.current = panelRef.current?.getBoundingClientRect() ?? null;
+          setMode('pinned');
+        }}>
         <Icon name="pin" size={17} />
       </button>
       <button className="icon-button" type="button" aria-label={t.close} title={t.close} onClick={onClose}>
