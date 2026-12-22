@@ -6,13 +6,15 @@ import { openUrl, revealItemInDir } from '@tauri-apps/plugin-opener';
 import { availableMonitors, getCurrentWindow } from '@tauri-apps/api/window';
 import { renderMarkdown, renderPlainText, trimLinkPunctuation, type TableOfContentsItem } from './markdown';
 import { renderVisualPreviews } from './previews';
+import { Outline, type OutlineMode } from './Outline';
+import { Icon, ReaderMark } from './Icon';
 import { createDirectoryLoader, type DirectoryResult, type PendingDirectory } from './directoryLoader';
-import { getSavedLanguage, languageStorageKey, translations, type Language, type Translation } from './i18n';
+import { accentColors, type Accent, getSavedLanguage, languageStorageKey, translations, type Language, type Translation } from './i18n';
 
 type Theme = 'light' | 'dark' | 'wood' | 'white';
 type ViewMode = 'reading' | 'source';
 type HistoryKind = 'file' | 'directory';
-type SidebarTab = 'directory' | 'outline' | 'recent';
+type SidebarTab = 'directory' | 'recent';
 
 interface HistoryEntry {
   path: string;
@@ -90,14 +92,16 @@ const maximumFontSize = 21;
 const scrollPositionStorageKey = 'md-reader-scroll-positions-v1';
 const maximumScrollPositions = 500;
 const maximumScrollPositionAge = 180 * 24 * 60 * 60 * 1000;
-const directoryIndentSize = 8;
-const directoryIconOffset = 13;
+const directoryIndentSize = 15;
+const directoryIconOffset = 21;
 const directoryExpansionStorageKey = 'md-reader-directory-expansions-v1';
 const externalFileCheckIntervalMs = 1500;
 const directoryRefreshDelayMs = 400;
 const windowStateStorageKey = 'md-reader-window-state-v1';
 const sessionStateStorageKey = 'md-reader-session-v1';
 const sidebarWidthStorageKey = 'md-reader-sidebar-width-v1';
+const sidebarHiddenKey = 'md-reader-sidebar-hidden';
+const outlinePinnedKey = 'md-reader-outline-pinned';
 const minimumSidebarWidth = 220;
 const maximumSidebarWidth = 480;
 const minimumWindowWidth = 900;
@@ -105,6 +109,7 @@ const minimumWindowHeight = 640;
 // Keep the selection copy action available for a later UI iteration without
 // showing the floating button in the current release.
 const showSelectionCopyButton = false;
+const accentStorageKey = 'md-reader-accent';
 const themeOrder: Theme[] = ['white', 'dark', 'light', 'wood'];
 const encodingLabels: Record<string, string> = {
   'UTF-8': 'UTF-8',
@@ -125,11 +130,11 @@ function getSavedTheme(): Theme {
   if (savedTheme === 'light' || savedTheme === 'dark' || savedTheme === 'wood' || savedTheme === 'white') {
     return savedTheme;
   }
-  return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'white';
 }
 
 function getSavedFontSize() {
-  const savedFontSize = Number(localStorage.getItem('md-reader-font-size'));
+  const savedFontSize = Number(localStorage.getItem('md-reader-font-size') ?? 17);
   return Number.isFinite(savedFontSize)
     ? Math.min(maximumFontSize, Math.max(minimumFontSize, savedFontSize))
     : 17;
@@ -285,9 +290,7 @@ function getSavedSessionState(): SavedSessionState | null {
       ? parsed.activeFilePath
       : null;
     const viewMode = parsed.viewMode === 'source' ? 'source' : 'reading';
-    const sidebarTab = parsed.sidebarTab === 'outline' || parsed.sidebarTab === 'recent'
-      ? parsed.sidebarTab
-      : 'directory';
+    const sidebarTab = parsed.sidebarTab === 'recent' ? 'recent' : 'directory';
     return { tabPaths, directoryPaths, activeFilePath, viewMode, sidebarTab };
   } catch {
     return null;
@@ -348,7 +351,7 @@ function windowStateIsVisible(state: SavedWindowState, monitors: Awaited<ReturnT
   });
 }
 
-function App() {
+export default function App() {
   const runningInTauri = Boolean((window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__);
   const [tabs, setTabs] = useState<DocumentTab[]>([]);
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
@@ -366,9 +369,24 @@ function App() {
   ));
   const [history, setHistory] = useState<HistoryEntry[]>(getSavedHistory);
   const [theme, setTheme] = useState<Theme>(getSavedTheme);
+  const [accent, setAccent] = useState<Accent>(() => {
+    const saved = localStorage.getItem(accentStorageKey);
+    return accentColors.find((color) => color === saved) ?? 'indigo';
+  });
   const [language, setLanguage] = useState<Language>(getSavedLanguage);
   const [viewMode, setViewMode] = useState<ViewMode>('reading');
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>('directory');
+  const [sidebarHidden, setSidebarHidden] = useState(() => localStorage.getItem(sidebarHiddenKey) === 'true');
+  const [outlineMode, setOutlineMode] = useState<OutlineMode>(() =>
+    localStorage.getItem(outlinePinnedKey) === 'true' ? 'pinned' : 'closed');
+  const outlinePinned = outlineMode === 'pinned';
+  const floatingOutline = outlineMode === 'open' || outlineMode === 'preview';
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [windowWidth, setWindowWidth] = useState(window.innerWidth);
+  const searchHeadingRef = useRef<HTMLInputElement>(null);
+  const outlineToggleRef = useRef<HTMLButtonElement>(null);
+  const outlineAnchorRef = useRef<{ element: Element; top: number } | null>(null);
+  const settingsToggleRef = useRef<HTMLButtonElement>(null);
   const [sidebarWidth, setSidebarWidth] = useState(() => getSavedSidebarWidth() ?? getDefaultSidebarWidth());
   const [isSidebarResizing, setIsSidebarResizing] = useState(false);
   const [fontSize, setFontSize] = useState(getSavedFontSize);
@@ -376,7 +394,6 @@ function App() {
   const [toast, setToast] = useState<Toast | null>(null);
   const [textSelection, setTextSelection] = useState<TextSelectionState | null>(null);
   const [activeHeading, setActiveHeading] = useState('');
-  const [progress, setProgress] = useState(0);
   const [isSaving, setIsSaving] = useState(false);
   const [showUnsavedDialog, setShowUnsavedDialog] = useState(false);
   const [showConflictDialog, setShowConflictDialog] = useState(false);
@@ -428,10 +445,13 @@ function App() {
   tabsRef.current = tabs;
   activeTabIdRef.current = activeTabId;
   directoryProjectsRef.current = directoryProjects;
-  sidebarWidthRef.current = sidebarWidth;
+  const minimumWorkspaceWidth = outlinePinned && file ? 616 : 480;
+  const sidebarLimit = Math.max(minimumSidebarWidth, Math.min(maximumSidebarWidth, windowWidth - minimumWorkspaceWidth));
+  const leftWidth = sidebarHidden ? 0 : Math.min(sidebarWidth, sidebarLimit);
+  sidebarWidthRef.current = leftWidth;
 
   function updateSidebarWidth(nextWidth: number, persist = false) {
-    const next = Math.min(maximumSidebarWidth, Math.max(minimumSidebarWidth, Math.round(nextWidth)));
+    const next = Math.min(sidebarLimit, Math.max(minimumSidebarWidth, Math.round(nextWidth)));
     sidebarWidthRef.current = next;
     if (persist) localStorage.setItem(sidebarWidthStorageKey, String(next));
     setSidebarWidth((current) => current === next ? current : next);
@@ -521,9 +541,70 @@ function App() {
   }, [draftContent, file, language]);
 
   // Keep the markup object stable between unrelated state updates (for example,
-  // reading-pane scroll progress updates). Otherwise React rewrites innerHTML,
+  // current heading updates). Otherwise React rewrites innerHTML,
   // replaces the text nodes, and the browser loses the native selection range.
   const renderedMarkup = useMemo(() => ({ __html: rendered?.html ?? '' }), [rendered?.html]);
+
+  function changeOutlineMode(next: OutlineMode) {
+    const pane = readingPaneRef.current;
+    const article = articleRef.current;
+    if (outlinePinned !== (next === 'pinned') && pane && article && pane.scrollTop > 0) {
+      // Keep the first visible block in place as the text wraps to the new width.
+      const x = article.getBoundingClientRect().left + 4;
+      const y = pane.getBoundingClientRect().top + 32;
+      const element = document.elementsFromPoint(x, y).find((node) => node !== article && article.contains(node))
+        ?? getActiveReadingHeading(pane);
+      if (element) outlineAnchorRef.current = { element, top: element.getBoundingClientRect().top };
+    }
+    setOutlineMode(next);
+  }
+
+  useLayoutEffect(() => {
+    const anchor = outlineAnchorRef.current;
+    outlineAnchorRef.current = null;
+    if (anchor?.element.isConnected) {
+      readingPaneRef.current?.scrollBy({ top: anchor.element.getBoundingClientRect().top - anchor.top, behavior: 'instant' });
+    }
+  }, [outlinePinned]);
+
+  function closeOutline() {
+    changeOutlineMode('closed');
+    // Unpinning mounts the trigger again after this render.
+    window.requestAnimationFrame(() => outlineToggleRef.current?.focus({ preventScroll: true }));
+  }
+
+  function focusOutlineSearch() {
+    if (!file) return;
+    setSettingsOpen(false);
+    if (!outlinePinned) setOutlineMode('open');
+    window.requestAnimationFrame(() => {
+      searchHeadingRef.current?.focus({ preventScroll: true });
+      searchHeadingRef.current?.select();
+    });
+  }
+
+  useEffect(() => {
+    const resize = () => setWindowWidth(window.innerWidth);
+    window.addEventListener('resize', resize);
+    return () => window.removeEventListener('resize', resize);
+  }, []);
+
+  useEffect(() => { localStorage.setItem(sidebarHiddenKey, String(sidebarHidden)); }, [sidebarHidden]);
+  useEffect(() => { localStorage.setItem(outlinePinnedKey, String(outlinePinned)); }, [outlinePinned]);
+  useLayoutEffect(() => {
+    setOutlineMode((mode) => mode === 'pinned' ? mode : 'closed');
+  }, [activeTabId]);
+
+  useEffect(() => {
+    if (!settingsOpen && !floatingOutline) return;
+    const dismiss = (event: PointerEvent) => {
+      if (!(event.target instanceof Element)) return;
+      if (!event.target.closest('.settings-popover')) setSettingsOpen(false);
+      if (floatingOutline && !event.target.closest('.outline-shell')) setOutlineMode('closed');
+    };
+    window.addEventListener('pointerdown', dismiss);
+    return () => window.removeEventListener('pointerdown', dismiss);
+  }, [settingsOpen, floatingOutline]);
 
   function showToast(message: string, kind: Toast['kind'] = 'info') {
     setToast({ message, kind });
@@ -643,6 +724,33 @@ function App() {
       .at(-1);
   }
 
+  function findHeading(id: string) {
+    const element = document.getElementById(id);
+    return element && articleRef.current?.contains(element)
+      ? element
+      : articleRef.current?.querySelector<HTMLElement>(`#${CSS.escape(id)}`);
+  }
+
+  function getActiveReadingHeading(pane: HTMLElement) {
+    const headings = rendered?.headings;
+    if (!headings?.length) return;
+    if (programmaticHeadingRef.current) return findHeading(programmaticHeadingRef.current);
+    const scrollable = pane.scrollHeight - pane.clientHeight;
+    if (scrollable > 0 && pane.scrollTop >= scrollable - 1) return findHeading(headings.at(-1)!.id);
+
+    // Only measure the headings needed to locate the current reading line.
+    const line = pane.getBoundingClientRect().top + 84;
+    let low = 0;
+    let high = headings.length;
+    while (low < high) {
+      const mid = Math.floor((low + high) / 2);
+      const top = findHeading(headings[mid].id)?.getBoundingClientRect().top ?? Infinity;
+      if (top <= line) low = mid + 1;
+      else high = mid;
+    }
+    return findHeading(headings[Math.max(0, low - 1)].id);
+  }
+
   function saveCurrentScrollPosition() {
     const pane = readingPaneRef.current;
     if (!pane || !file || !rendered) return;
@@ -652,14 +760,9 @@ function App() {
     let sourceLine: number | undefined;
 
     if (viewMode === 'reading') {
-      const paneTop = pane.getBoundingClientRect().top;
-      const active = rendered.headings
-        .map((heading) => ({ element: document.getElementById(heading.id), id: heading.id }))
-        .map((heading) => ({ ...heading, top: heading.element?.getBoundingClientRect().top ?? Infinity }))
-        .filter((heading) => heading.top <= paneTop + 120)
-        .at(-1);
+      const active = getActiveReadingHeading(pane);
       activeId = active?.id;
-      anchorOffset = active ? active.top - paneTop : undefined;
+      if (active) anchorOffset = active.getBoundingClientRect().top - pane.getBoundingClientRect().top;
     } else {
       const active = getActiveSourceHeading();
       activeId = active?.heading.id;
@@ -668,7 +771,6 @@ function App() {
       anchorOffset = active && layout ? active.top - pane.scrollTop : undefined;
     }
 
-    if (activeId) setActiveHeading((current) => current === activeId ? current : activeId!);
     scrollPositionsRef.current[normalizeFilePath(file.filePath)] = {
       filePath: file.filePath,
       modifiedAt: file.modifiedAt,
@@ -701,7 +803,6 @@ function App() {
     activeTabIdRef.current = tabId;
     setActiveTabId(tabId);
     setActiveHeading('');
-    setProgress(0);
   }
 
   function openTabNow(readerFile: MarkdownFile, shouldRecord = false) {
@@ -722,7 +823,6 @@ function App() {
       setActiveTabId(id);
       restoredDocumentRef.current = null;
       setActiveHeading('');
-      setProgress(0);
     }
     if (shouldRecord) recordHistory({ path: readerFile.filePath, name: readerFile.fileName, kind: 'file' });
   }
@@ -867,7 +967,6 @@ function App() {
       activeTabIdRef.current = activeTab.id;
       setActiveTabId(activeTab.id);
       setActiveHeading('');
-      setProgress(0);
       restoredDocumentRef.current = null;
     }
     setViewMode(saved.viewMode);
@@ -1158,7 +1257,6 @@ function App() {
       activeTabIdRef.current = fallback?.id ?? null;
       setActiveTabId(fallback?.id ?? null);
       setActiveHeading('');
-      setProgress(0);
       restoredDocumentRef.current = null;
     }
   }
@@ -1275,7 +1373,7 @@ function App() {
 
   function scrollReadingToHeading(id: string) {
     const pane = readingPaneRef.current;
-    const heading = document.getElementById(id);
+    const heading = findHeading(id);
     if (!pane || !heading) return;
 
     programmaticHeadingRef.current = id;
@@ -1283,36 +1381,47 @@ function App() {
     programmaticHeadingTimerRef.current = window.setTimeout(() => {
       programmaticHeadingTimerRef.current = null;
       if (programmaticHeadingRef.current === id) programmaticHeadingRef.current = null;
-      handlePaneScroll();
     }, 1000);
 
     const targetPosition = pane.scrollTop
       + heading.getBoundingClientRect().top
       - pane.getBoundingClientRect().top;
-    pane.scrollTo({ top: Math.max(0, targetPosition), behavior: 'smooth' });
+    pane.scrollTo({ top: Math.max(0, targetPosition - 24) });
+    if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      heading.animate([{ backgroundColor: 'var(--nav-tint)' }, { backgroundColor: 'transparent' }], {
+        duration: 1100, delay: 240
+      });
+    }
+  }
+
+  function updateReadingLocation() {
+    const pane = readingPaneRef.current;
+    if (!pane || !rendered) return;
+    setActiveHeading(viewMode === 'reading'
+      ? getActiveReadingHeading(pane)?.id ?? ''
+      : getActiveSourceHeading()?.heading.id ?? '');
   }
 
   function handlePaneScroll() {
-    const pane = readingPaneRef.current;
-    if (!pane || !rendered) return;
-    const scrollableHeight = pane.scrollHeight - pane.clientHeight;
-    setProgress(scrollableHeight > 0 ? (pane.scrollTop / scrollableHeight) * 100 : 0);
-    if (viewMode === 'reading') {
-      const programmaticHeading = programmaticHeadingRef.current;
-      if (programmaticHeading) {
-        setActiveHeading(programmaticHeading);
-      }
-      const paneTop = pane.getBoundingClientRect().top;
-      const visibleHeadings = rendered.headings
-        .map((heading) => ({ id: heading.id, top: document.getElementById(heading.id)?.getBoundingClientRect().top ?? Infinity }))
-        .filter((heading) => heading.top <= paneTop + 120);
-      if (!programmaticHeading && visibleHeadings.length) setActiveHeading(visibleHeadings[visibleHeadings.length - 1].id);
-    } else {
-      const active = getActiveSourceHeading();
-      if (active) setActiveHeading(active.heading.id);
-    }
+    updateReadingLocation();
     scheduleScrollPositionSave();
   }
+
+  useEffect(() => {
+    const pane = readingPaneRef.current;
+    if (!pane || !rendered) return;
+    const observer = new ResizeObserver(updateReadingLocation);
+    observer.observe(pane);
+    if (articleRef.current) observer.observe(articleRef.current);
+    return () => observer.disconnect();
+  }, [rendered, viewMode]);
+
+  useEffect(() => {
+    programmaticHeadingRef.current = null;
+    return () => {
+      if (programmaticHeadingTimerRef.current !== null) window.clearTimeout(programmaticHeadingTimerRef.current);
+    };
+  }, [activeTabId, viewMode]);
 
   function handleArticleClick(event: MouseEvent<HTMLElement>) {
     const link = (event.target as HTMLElement).closest('a');
@@ -1334,7 +1443,12 @@ function App() {
     }
   }
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    document.documentElement.dataset.accent = accent;
+    localStorage.setItem(accentStorageKey, accent);
+  }, [accent]);
+
+  useLayoutEffect(() => {
     document.documentElement.dataset.theme = theme;
     localStorage.setItem('md-reader-theme', theme);
   }, [theme]);
@@ -1397,7 +1511,6 @@ function App() {
           // no saved position must start at the beginning instead of inheriting
           // the previous document's scrollTop.
           pane.scrollTop = 0;
-          setProgress(0);
           setActiveHeading('');
           return;
         }
@@ -1407,7 +1520,7 @@ function App() {
         const modeChanged = positionMode !== viewMode;
 
         if (viewMode === 'reading' && (modeChanged || position.modifiedAt !== file.modifiedAt)) {
-          const anchor = position.anchorId ? document.getElementById(position.anchorId) : null;
+          const anchor = position.anchorId ? findHeading(position.anchorId) : null;
           targetPosition = anchor && Number.isFinite(position.anchorOffset)
             ? pane.scrollTop + anchor.getBoundingClientRect().top - pane.getBoundingClientRect().top - position.anchorOffset!
             : position.progress * scrollableHeight;
@@ -1421,8 +1534,7 @@ function App() {
         }
 
         pane.scrollTop = Math.min(Math.max(targetPosition, 0), Math.max(scrollableHeight, 0));
-        const updatedScrollableHeight = pane.scrollHeight - pane.clientHeight;
-        setProgress(updatedScrollableHeight > 0 ? (pane.scrollTop / updatedScrollableHeight) * 100 : 0);
+        updateReadingLocation();
       });
     });
     return () => window.cancelAnimationFrame(frame);
@@ -1674,13 +1786,42 @@ function App() {
 
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
+      if (event.defaultPrevented || event.isComposing || showConflictDialog || showUnsavedDialog) return;
+      if (event.key === 'Escape') {
+        if (settingsOpen) {
+          setSettingsOpen(false);
+          settingsToggleRef.current?.focus();
+        } else if (floatingOutline) closeOutline();
+        return;
+      }
+      if (event.altKey && !event.ctrlKey && !event.metaKey && ['1', '2', '3'].includes(event.key)) {
+        event.preventDefault();
+        if (event.key === '3') {
+          if (file && (outlinePinned || outlineMode === 'open')) closeOutline();
+          else focusOutlineSearch();
+        } else {
+          setSidebarHidden(false);
+          setSidebarTab(event.key === '1' ? 'directory' : 'recent');
+          if (floatingOutline) setOutlineMode('closed');
+        }
+        return;
+      }
       if (event.key === 'F5') {
         event.preventDefault();
         void refreshCurrentView();
         return;
       }
       if (!(event.ctrlKey || event.metaKey)) return;
-      if (event.key.toLowerCase() === 'o') { event.preventDefault(); void openMarkdown(); }
+      if (event.key.toLowerCase() === 'b') {
+        event.preventDefault();
+        setSidebarHidden((hidden) => !hidden);
+      }
+      if (event.key.toLowerCase() === 'o') {
+        event.preventDefault();
+        if (event.shiftKey) {
+          focusOutlineSearch();
+        } else void openMarkdown();
+      }
       if (event.key.toLowerCase() === 's') { event.preventDefault(); void saveCurrentFile(); }
       if (event.key === '=' || event.key === '+') { event.preventDefault(); changeFontSize(1); }
       if (event.key === '-') { event.preventDefault(); changeFontSize(-1); }
@@ -1690,12 +1831,19 @@ function App() {
   });
 
   const directoryName = file?.directoryPath.split(/[\\/]/).filter(Boolean).pop() ?? t.currentDirectory;
+  const modifiedTime = file ? formatTime(file.modifiedAt, language, true) : '';
+  const fileDetails = file ? `${file.filePath}\n${t.lastModifiedAt(modifiedTime)}` : '';
+
+  const sidebarToggle = <button className="icon-button" type="button" aria-expanded={!sidebarHidden}
+    title={`${t.toggleSidebar} (Ctrl+B)`} aria-label={t.toggleSidebar} aria-keyshortcuts="Control+B"
+    onClick={() => setSidebarHidden(!sidebarHidden)}><Icon name="sidebar" /></button>;
 
   return (
-    <div className={isSidebarResizing ? 'app-shell sidebar-resizing' : 'app-shell'} style={{ '--sidebar-width': `${sidebarWidth}px` } as CSSProperties}>
+    <div className={isSidebarResizing ? 'app-shell sidebar-resizing' : 'app-shell'}
+      style={{ '--sidebar-width': `${leftWidth}px` } as CSSProperties}>
       <header className="titlebar">
-        <div className="titlebar-left" aria-hidden="true" />
         <div className="window-title">
+          {sidebarHidden ? <>{sidebarToggle}<button type="button" className="icon-button" title={`${t.openFile} (Ctrl+O)`} aria-label={t.openFile} onClick={openMarkdown} disabled={isOpening}><Icon name="plus" /></button></> : null}
           {tabs.length ? <div className="document-tabs" role="tablist" aria-label={t.openDocuments} onContextMenu={(event) => { if (event.target === event.currentTarget) openTabContextMenu(event, null); }}>
             {tabs.map((tab) => {
               const dirty = tab.draftContent !== tab.file.content;
@@ -1704,50 +1852,81 @@ function App() {
                 ? `${tab.file.directoryPath.split(/[\\/]/).filter(Boolean).pop() ?? ''} / ${tab.file.fileName}`
                 : tab.file.fileName;
               return <div ref={tab.id === activeTabId ? activeTabElementRef : null} className={tab.id === activeTabId ? 'document-tab active' : 'document-tab'} key={tab.id} onContextMenu={(event) => openTabContextMenu(event, tab.id)}>
-                <button type="button" role="tab" aria-selected={tab.id === activeTabId} onClick={() => selectFile(tab.file)} title={tab.file.filePath}><span>{tabLabel}</span>{dirty ? <i aria-label={t.unsaved}>•</i> : null}</button>
-                <button className="document-tab-close" type="button" aria-label={t.closeFile(tab.file.fileName)} title={t.closeFile(tab.file.fileName)} onClick={() => closeTab(tab.id)}>×</button>
+                <button type="button" role="tab" aria-selected={tab.id === activeTabId} onClick={() => selectFile(tab.file)} title={tab.id === activeTabId ? fileDetails : tab.file.filePath}><Icon name="document" size={16} /><span>{tabLabel}</span>{dirty ? <i aria-label={t.unsaved}>•</i> : null}</button>
+                <button className="document-tab-close" type="button" aria-label={t.closeFile(tab.file.fileName)} title={t.closeFile(tab.file.fileName)} onClick={() => closeTab(tab.id)}><Icon name="close" size={15} /></button>
               </div>;
             })}
-          </div> : null}
+          </div> : <span className="no-document">{t.noDocumentOpen}</span>}
           {file ? <>{file.encoding !== 'UTF-8' ? <span className="encoding-badge" title={t.fileEncoding(encodingLabels[file.encoding] ?? file.encoding, file.hasBom)}>{encodingLabels[file.encoding] ?? file.encoding}</span> : null}{file.isReadOnly ? <span className="readonly-badge" title={t.readOnlyFile}>{t.readOnly}</span> : null}</> : null}
+          {file ? <div className="document-info">
+            <button type="button" title={`${t.revealFileTitle}\n${fileDetails}`} aria-label={t.revealFile(file.fileName)}
+              aria-description={fileDetails} onClick={() => void revealFileInExplorer(file)}>
+              <Icon name="folder" size={16} /><span>{directoryName}</span>
+            </button>
+            <span title={t.lastModifiedAt(modifiedTime)}><Icon name="clock" size={14} />{modifiedTime}</span>
+          </div> : null}
         </div>
-        <div className="titlebar-actions" aria-label={t.documentActions}>{viewMode === 'source' && isDirty && !file?.isReadOnly ? <button className="save-button" type="button" onClick={() => void saveCurrentFile()} disabled={isSaving} title={`${t.save} (Ctrl+S)`}>{isSaving ? t.saving : t.save}</button> : null}<button className={viewMode === 'reading' ? 'mode-icon active' : 'mode-icon'} type="button" onClick={() => changeViewMode('reading')} aria-label={t.readingMode} aria-pressed={viewMode === 'reading'} title={t.readingMode}><ReadingIcon /></button><button className={viewMode === 'source' ? 'mode-icon active' : 'mode-icon'} type="button" onClick={() => changeViewMode('source')} aria-label={t.editingMode} aria-pressed={viewMode === 'source'} title={t.editingMode}><EditIcon /></button></div>
-      </header>
-      <div className="reading-progress" aria-hidden="true"><span style={{ width: `${progress}%` }} /></div>
-      <div className="app-layout">
-        <aside className="sidebar">
-          <div className="sidebar-top">
-            <div className="sidebar-tabs" role="tablist" aria-label={t.sidebarViews}>
-              <button className={sidebarTab === 'directory' ? 'sidebar-tab active' : 'sidebar-tab'} type="button" role="tab" aria-selected={sidebarTab === 'directory'} onClick={() => setSidebarTab('directory')}>{t.directory}</button>
-              <button className={sidebarTab === 'outline' ? 'sidebar-tab active' : 'sidebar-tab'} type="button" role="tab" aria-selected={sidebarTab === 'outline'} onClick={() => setSidebarTab('outline')}>{t.outline}</button>
-              <button className={sidebarTab === 'recent' ? 'sidebar-tab active' : 'sidebar-tab'} type="button" role="tab" aria-selected={sidebarTab === 'recent'} onClick={() => setSidebarTab('recent')}>{t.recent}</button>
+        <div className="titlebar-actions" aria-label={t.documentActions}>
+          {file ? <>
+            {viewMode === 'source' && isDirty && !file.isReadOnly ? <button className="save-button" type="button" onClick={() => void saveCurrentFile()} disabled={isSaving} title={`${t.save} (Ctrl+S)`}>{t.save}</button> : null}
+            <div className="mode-switch">
+              <button type="button" onClick={() => changeViewMode('reading')} aria-label={t.readingMode} aria-pressed={viewMode === 'reading'} title={t.readingMode}><Icon name="book" size={17} /><span>{t.read}</span></button>
+              <button type="button" onClick={() => changeViewMode('source')} aria-label={t.editingMode} aria-pressed={viewMode === 'source'} title={t.editingMode}><EditIcon /><span>{t.edit}</span></button>
             </div>
-            {sidebarTab === 'directory' ? <>
-              {directoryProjects.length ? <div className="directory-projects">{directoryProjects.map((project) => <FileList key={normalizeFilePath(project.directoryPath)} {...project} activePath={file?.filePath} onSelect={selectFile} onReveal={revealFileInExplorer} onExpand={directoryLoader.prioritize} t={t} />)}</div> : <p className="toc-empty">{t.openFolderToViewDocuments}</p>}
-            </> : null}
-            {sidebarTab === 'outline' ? <nav className="toc sidebar-toc" aria-label={t.documentOutline}>
-              <span className="eyebrow">{t.outline}</span>
-              {rendered?.headings.length ? <TocItems items={rendered.headings} activeId={activeHeading} onSelect={scrollToHeading} /> : <p className="toc-empty">{t.headingsAppearHere}</p>}
-            </nav> : null}
-            {sidebarTab === 'recent' ? (history.length ? <RecentHistory history={history} isOpening={isOpening} onOpen={openHistoryEntry} onRemove={removeHistory} onClear={() => { localStorage.removeItem('md-reader-history'); setHistory([]); }} language={language} t={t} /> : <p className="toc-empty recent-empty">{t.noRecentDocuments}</p>) : null}
-          </div>
-          <div className="settings-container">
-            <div className="bottom-open-menu open-menu">
-              <button className="open-button bottom-open-button" type="button" aria-label={t.openFile} title={t.openFile} onClick={() => void openMarkdown()} disabled={isOpening}><span aria-hidden="true">+</span></button>
-              <div className="open-menu-dropdown" role="menu">
-                <button type="button" role="menuitem" onClick={() => void openMarkdown()} disabled={isOpening}><FileIcon />{t.openFile}</button>
-                <button type="button" role="menuitem" onClick={() => void openDirectory()} disabled={isOpening}><FolderIcon />{t.openFolder}</button>
-              </div>
-            </div>
-            <div className="settings-popover">
-              <button className="settings-trigger" type="button" aria-label={t.openSettings} title={t.readerSettings}><SettingsIcon /></button>
-              <section className="reader-settings" aria-label={t.readerSettings}>
+          </> : null}
+          <div className="settings-popover">
+            <button ref={settingsToggleRef} className="icon-button settings-trigger" type="button" aria-label={t.openSettings} title={t.readerSettings}
+              aria-expanded={settingsOpen} onClick={() => setSettingsOpen(!settingsOpen)}><SettingsIcon /></button>
+            {settingsOpen ? <section className="reader-settings" aria-label={t.readerSettings}>
               <span className="eyebrow">{t.readerSettings}</span>
               <div className="settings-row language-row"><span>{t.language}</span><label className="language-select"><select value={language} onChange={(event) => setLanguage(event.target.value as Language)} aria-label={t.language}><option value="zh-CN">{t.simplifiedChinese}</option><option value="en">{t.english}</option></select></label></div>
               <div className="settings-row"><span>{t.fontSize}</span><div className="font-controls"><button type="button" aria-label={t.decreaseFontSize} onClick={() => changeFontSize(-1)} disabled={fontSize === minimumFontSize}>A-</button><output>{fontSize}</output><button type="button" aria-label={t.increaseFontSize} onClick={() => changeFontSize(1)} disabled={fontSize === maximumFontSize}>A+</button></div></div>
-              <div className="settings-row theme-row"><span>{t.theme}</span><div className="theme-options" role="radiogroup" aria-label={t.selectTheme}>{themeOrder.map((option) => <button key={option} className={theme === option ? 'theme-option active' : 'theme-option'} type="button" role="radio" aria-checked={theme === option} aria-label={`${themeLabels[option]} ${t.theme}`} title={`${themeLabels[option]} ${t.theme}`} onClick={() => setTheme(option)}><span className={`theme-swatch theme-swatch-${option}`} /></button>)}</div></div>
-              </section>
-            </div>
+              <div className="theme-options" role="radiogroup" aria-label={t.selectTheme}>
+                {themeOrder.map((option) => <button key={option} className="theme-option" type="button"
+                  role="radio" aria-checked={theme === option} aria-label={`${themeLabels[option]} ${t.theme}`}
+                  onClick={() => setTheme(option)}>
+                  <span className="theme-swatch" data-theme={option} aria-hidden="true">Aa</span>
+                  {themeLabels[option]}
+                </button>)}
+              </div>
+              <div className="settings-row"><span>{t.accent}</span>
+                <div className="accent-options" role="group" aria-label={t.accent}>
+                  {accentColors.map((option) => <button key={option} type="button" data-accent={option}
+                    title={t.accentLabels[option]} aria-label={t.accentLabels[option]}
+                    aria-pressed={accent === option} onClick={() => setAccent(option)}>
+                    {accent === option ? <Icon name="check" size={15} /> : null}
+                  </button>)}
+                </div>
+              </div>
+            </section> : null}
+          </div>
+        </div>
+      </header>
+      <div className="app-layout">
+        {!sidebarHidden ? <>
+        <aside className="sidebar">
+          <div className="sidebar-brand"><ReaderMark size={29} />MD Reader{sidebarToggle}</div>
+          <nav className="sidebar-navigation" aria-label={t.sidebarViews}>
+            <button type="button" aria-pressed={sidebarTab === 'directory'} aria-keyshortcuts="Alt+1" onClick={() => setSidebarTab('directory')}>
+              <Icon name="files" />{t.directory}<kbd>Alt 1</kbd>
+            </button>
+            <button type="button" aria-pressed={sidebarTab === 'recent'} aria-keyshortcuts="Alt+2" onClick={() => setSidebarTab('recent')}>
+              <Icon name="recent" />{t.recent}<kbd>Alt 2</kbd>
+            </button>
+          </nav>
+          {sidebarTab === 'directory' ? (
+            directoryProjects.length ? <div className="directory-projects">{directoryProjects.map((project) =>
+              <FileList key={normalizeFilePath(project.directoryPath)} {...project} activePath={file?.filePath}
+                onSelect={selectFile} onReveal={revealFileInExplorer} onExpand={directoryLoader.prioritize} t={t} />
+            )}</div> : <p className="nav-empty">{t.openFolderToViewDocuments}</p>
+          ) : (
+            history.length ? <RecentHistory history={history} isOpening={isOpening} onOpen={openHistoryEntry} onRemove={removeHistory}
+              onClear={() => { localStorage.removeItem('md-reader-history'); setHistory([]); }} language={language} t={t} />
+              : <p className="nav-empty">{t.noRecentDocuments}</p>
+          )}
+          <div className="sidebar-actions">
+            <button type="button" onClick={openMarkdown} disabled={isOpening} title={`${t.openFile} (Ctrl+O)`}><Icon name="plus" size={16} />{t.openFile}</button>
+            <button type="button" onClick={openDirectory} disabled={isOpening} title={t.openFolder}><Icon name="folder" size={16} />{t.openFolder}</button>
           </div>
         </aside>
         <div
@@ -1755,8 +1934,9 @@ function App() {
           role="separator"
           aria-orientation="vertical"
           aria-valuemin={minimumSidebarWidth}
-          aria-valuemax={maximumSidebarWidth}
-          aria-valuenow={sidebarWidth}
+          aria-valuemax={sidebarLimit}
+          aria-label={t.directory}
+          aria-valuenow={leftWidth}
           tabIndex={0}
           onPointerDown={handleSidebarResizePointerDown}
           onPointerMove={handleSidebarResizePointerMove}
@@ -1765,18 +1945,33 @@ function App() {
           onLostPointerCapture={finishSidebarResize}
           onKeyDown={handleSidebarResizeKeyDown}
         />
-        <main className="reading-pane" ref={readingPaneRef} onScroll={handlePaneScroll}>
+        </> : null}
+        <main className="reading-pane" ref={readingPaneRef} onScroll={handlePaneScroll}
+          onWheel={() => { programmaticHeadingRef.current = null; }}
+          onPointerDown={() => { programmaticHeadingRef.current = null; }}>
           {file ? (
             viewMode === 'source' ? <>
               <SourceEditor content={draftContent} onChange={setDraftContent} editorRef={sourceEditorRef} onFind={() => setIsFindOpen(true)} readOnly={file.isReadOnly} t={t} />
               {isFindOpen ? <div className="find-bar"><input value={findQuery} onChange={(event) => setFindQuery(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') findNextInSource(); if (event.key === 'Escape') setIsFindOpen(false); }} placeholder={t.find} aria-label={t.findSource} autoFocus /><button type="button" onClick={findNextInSource}>{t.next}</button><button type="button" onClick={() => setIsFindOpen(false)} aria-label={t.closeFind}>×</button></div> : null}
-            </> : rendered ? <>
-              <div className="document-modified-at" aria-label={t.lastModifiedAt(formatTime(file.modifiedAt, language, true))}>{t.lastModified}{formatTime(file.modifiedAt, language, true)}</div>
+            </> : rendered ?
               <article ref={articleRef} className="markdown-body" style={{ '--reader-font-size': `${fontSize}px` } as CSSProperties} onClick={handleArticleClick} dangerouslySetInnerHTML={renderedMarkup} />
-            </> : null
-          ) : <EmptyState onOpen={openMarkdown} isOpening={isOpening} t={t} />}
+              : null
+          ) : <EmptyState onOpen={openMarkdown} onFolder={openDirectory} isOpening={isOpening} t={t} />}
           {showSelectionCopyButton && textSelection ? <button className="selection-copy-button" type="button" style={{ left: textSelection.left, top: textSelection.top }} onMouseDown={(event) => event.preventDefault()} onClick={() => void copySelectedText()}>{t.copy}</button> : null}
         </main>
+        {rendered ? <Outline key={activeTabId} items={rendered.headings} activeId={activeHeading}
+          mode={outlineMode} setMode={changeOutlineMode} toggleRef={outlineToggleRef}
+          inputRef={searchHeadingRef} t={t} onClose={closeOutline}
+          onSelect={(id) => {
+            scrollToHeading(id);
+            if (!outlinePinned) closeOutline();
+          }}
+          onBackToTop={() => {
+            programmaticHeadingRef.current = null;
+            readingPaneRef.current?.scrollTo({ top: 0 });
+            setActiveHeading(rendered.headings[0]?.id ?? '');
+            if (!outlinePinned) closeOutline();
+          }} /> : null}
       </div>
       {showUnsavedDialog ? <Dialog title={t.saveChanges}><p>{t.unsavedChanges(tabs.find((tab) => tab.id === pendingUnsavedTabId)?.file.fileName ?? file?.fileName ?? '')}</p><div className="dialog-actions"><button type="button" onClick={() => { pendingDocumentActionRef.current = null; setPendingUnsavedTabId(null); setShowUnsavedDialog(false); }}>{t.cancel}</button><button type="button" onClick={() => void discardChangesAndContinue()}>{t.dontSave}</button><button className="dialog-primary" type="button" onClick={() => void saveChangesAndContinue()} disabled={isSaving}>{isSaving ? t.saving : t.save}</button></div></Dialog> : null}
       {showConflictDialog ? <Dialog title={t.fileChangedExternally}><p>{t.fileChangedExternallyDescription}</p><div className="dialog-actions"><button type="button" onClick={resolveConflict}>{t.continueEditing}</button><button type="button" onClick={() => void reloadTab(conflictTabId)}>{t.discardChanges}</button><button className="dialog-primary" type="button" onClick={() => void overwriteConflictTab()} disabled={isSaving}>{t.overwriteFile}</button></div></Dialog> : null}
@@ -1931,7 +2126,7 @@ function FileList({ files, pending, directoryPath, activePath, revealActiveDirec
     const paddingLeft = level === 0 ? 0 : directoryIconOffset + (level - 1) * directoryIndentSize;
     return items.map((item) => {
       const isActive = item.filePath === activePath;
-      return <div ref={isActive ? activeFileRef : undefined} key={item.filePath} className={isActive ? 'file-item active' : 'file-item'} style={{ paddingLeft: `${paddingLeft}px` }}><button className="file-select" type="button" onClick={() => onSelect(item)} title={item.filePath}><FileIcon /><span>{item.fileName}</span></button>{isActive ? <button className="file-reveal" type="button" onClick={() => onReveal(item)} aria-label={t.revealFile(item.fileName)} title={t.revealFileTitle}><RevealIcon /></button> : null}</div>;
+      return <div ref={isActive ? activeFileRef : undefined} key={item.filePath} className={isActive ? 'file-item active' : 'file-item'} style={{ paddingLeft: `${paddingLeft}px` }}><button className="file-select" type="button" onClick={() => onSelect(item)} title={item.filePath}><Icon name="document" size={16} /><span>{item.fileName}</span></button>{isActive ? <button className="file-reveal" type="button" onClick={() => onReveal(item)} aria-label={t.revealFile(item.fileName)} title={t.revealFileTitle}><RevealIcon /></button> : null}</div>;
     });
   }
 
@@ -1941,7 +2136,7 @@ function FileList({ files, pending, directoryPath, activePath, revealActiveDirec
         const isExpanded = expandedDirectories[node.path] ?? false;
         return <div className="directory-node" key={node.path}>
           <button className="directory-item" style={{ paddingLeft: level * directoryIndentSize }} type="button" onClick={() => toggleDirectory(node)} aria-expanded={isExpanded} title={node.path}>
-            <span className={isExpanded ? 'directory-chevron expanded' : 'directory-chevron'} aria-hidden="true" /><FolderIcon /><span>{node.name}</span>
+            <span className={isExpanded ? 'directory-chevron expanded' : 'directory-chevron'} aria-hidden="true" /><Icon name="folder" size={16} /><span>{node.name}</span>
           </button>
           {isExpanded ? renderChildren(node, level + 1) : null}
         </div>;
@@ -1953,11 +2148,11 @@ function FileList({ files, pending, directoryPath, activePath, revealActiveDirec
 
   const isRootExpanded = expandedDirectories[''] ?? true;
   return <section className={isRootExpanded ? 'file-list' : 'file-list collapsed'} aria-label={t.directoryDocuments}>
-    <span className="eyebrow file-list-heading" title={directoryName}>{t.directorySummary(directoryName, files.length)}</span>
     <div className="file-list-items">
       <div className="directory-node directory-tree-root">
         <button className="directory-item directory-root" type="button" onClick={() => toggleDirectory(tree)} aria-expanded={isRootExpanded} title={directoryPath}>
-          <span className={isRootExpanded ? 'directory-chevron expanded' : 'directory-chevron'} aria-hidden="true" /><FolderIcon /><span title={directoryName}>{directoryName}</span>
+          <span className={isRootExpanded ? 'directory-chevron expanded' : 'directory-chevron'} aria-hidden="true" /><span title={directoryName}>{directoryName}</span>
+          <span className="nav-count" title={t.directorySummary(directoryName, files.length)}>{files.length}</span>
         </button>
         {isRootExpanded ? renderChildren(tree, 1) : null}
       </div>
@@ -1966,15 +2161,16 @@ function FileList({ files, pending, directoryPath, activePath, revealActiveDirec
 }
 
 function RecentHistory({ history, isOpening, onOpen, onRemove, onClear, language, t }: { history: HistoryEntry[]; isOpening: boolean; onOpen: (entry: HistoryEntry) => void; onRemove: (path: string) => void; onClear: () => void; language: Language; t: Translation; }) {
-  return <section className="history" aria-label={t.recentlyOpened}><div className="history-heading"><span className="eyebrow">{t.recentlyOpened}</span><button type="button" onClick={onClear}>{t.clear}</button></div><div className="history-items">{history.map((entry) => <div className="history-item" key={`${entry.kind}-${entry.path}`}><button type="button" onClick={() => void onOpen(entry)} disabled={isOpening}><span>{entry.kind === 'directory' ? t.folder : t.file}：{entry.name}</span><small>{formatTime(entry.accessedAt, language)}</small></button><button className="history-remove" type="button" onClick={() => onRemove(entry.path)} aria-label={t.removeItem(entry.name)}>×</button></div>)}</div></section>;
-}
-
-function FileIcon() {
-  return <svg className="menu-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M6 3.5h8l4 4V20.5H6z" /><path d="M14 3.5v4h4M9 12h6M9 15.5h6" /></svg>;
-}
-
-function FolderIcon() {
-  return <svg className="menu-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3.5 6.5h6l1.8 2h9.2v9.8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z" /><path d="M3.5 8.5h17" /></svg>;
+  return <section className="history" aria-label={t.recentlyOpened}>
+    <div className="history-heading"><span>{t.recentlyOpened} · {history.length}</span><button type="button" onClick={onClear}>{t.clear}</button></div>
+    <div className="history-items">{history.map((entry) => <div className="history-item" key={`${entry.kind}-${entry.path}`}>
+      <button type="button" onClick={() => onOpen(entry)} disabled={isOpening} title={entry.path}>
+        <Icon name={entry.kind === 'directory' ? 'folder' : 'document'} size={17} />
+        <span>{entry.name}<small>{formatTime(entry.accessedAt, language)}</small></span>
+      </button>
+      <button className="icon-button history-remove" type="button" onClick={() => onRemove(entry.path)} aria-label={t.removeItem(entry.name)}><Icon name="close" size={14} /></button>
+    </div>)}</div>
+  </section>;
 }
 
 function RevealIcon() {
@@ -1985,22 +2181,8 @@ function SettingsIcon() {
   return <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.09a2 2 0 0 1 1 1.74v.5a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.38a2 2 0 0 0-.73-2.73l-.15-.09a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2Z" /><circle cx="12" cy="12" r="3" /></svg>;
 }
 
-function ReadingIcon() {
-  return <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6Z" /><circle cx="12" cy="12" r="2.7" /></svg>;
-}
-
 function EditIcon() {
   return <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m4.5 19.5 4.1-1 9.5-9.5a2.1 2.1 0 0 0-3-3l-9.5 9.5z" /><path d="m13.5 7.5 3 3" /></svg>;
-}
-
-function TocItems({ items, activeId, onSelect }: { items: TableOfContentsItem[]; activeId: string; onSelect: (id: string) => void; }) {
-  const activeItemRef = useRef<HTMLLIElement>(null);
-
-  useLayoutEffect(() => {
-    activeItemRef.current?.scrollIntoView({ block: 'nearest' });
-  }, [activeId]);
-
-  return <ol>{items.map((item) => <li ref={activeId === item.id ? activeItemRef : undefined} key={item.id} className={activeId === item.id ? 'active' : ''} data-level={Math.min(Math.max(item.level, 1), 6)}><button type="button" onClick={() => onSelect(item.id)} title={item.text}>{item.text}</button></li>)}</ol>;
 }
 
 function SourceEditor({ content, onChange, editorRef, onFind, readOnly = false, t }: { content: string; onChange: (content: string) => void; editorRef: RefObject<HTMLTextAreaElement | null>; onFind: () => void; readOnly?: boolean; t: Translation; }) {
@@ -2017,11 +2199,24 @@ function SourceEditor({ content, onChange, editorRef, onFind, readOnly = false, 
     editor.style.height = `${Math.max(editor.scrollHeight, window.innerHeight - 114)}px`;
   }
 
+  useLayoutEffect(resizeEditor, [content]);
+
   useLayoutEffect(() => {
-    resizeEditor();
+    const container = editorRef.current?.parentElement;
+    if (!container) return;
+    let width = container.clientWidth;
+    const observer = new ResizeObserver(() => {
+      if (width === container.clientWidth) return;
+      width = container.clientWidth;
+      resizeEditor();
+    });
+    observer.observe(container);
     window.addEventListener('resize', resizeEditor);
-    return () => window.removeEventListener('resize', resizeEditor);
-  }, [content]);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', resizeEditor);
+    };
+  }, [editorRef]);
 
   function handleKeyDown(event: ReactKeyboardEvent<HTMLTextAreaElement>) {
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'f') {
@@ -2045,8 +2240,13 @@ function Dialog({ title, children }: { title: string; children: ReactNode }) {
   return <div className="dialog-backdrop" role="presentation"><section className="dialog" role="dialog" aria-modal="true" aria-label={title}><h2>{title}</h2>{children}</section></div>;
 }
 
-function EmptyState({ onOpen, isOpening, t }: { onOpen: () => void; isOpening: boolean; t: Translation }) {
-  return <section className="empty-state"><div className="empty-icon" aria-hidden="true"><span /><span /><span /></div><p className="eyebrow">MARKDOWN READER</p><h1>{t.emptyTitle}</h1><p>{t.emptyDescription}</p><button className="primary-open" type="button" onClick={() => void onOpen()} disabled={isOpening}>{isOpening ? t.opening : t.chooseMarkdownFile}</button><span className="shortcut-hint"><kbd>Ctrl</kbd> + <kbd>O</kbd></span></section>;
+function EmptyState({ onOpen, onFolder, isOpening, t }: { onOpen: () => void; onFolder: () => void; isOpening: boolean; t: Translation }) {
+  return <section className="empty-state">
+    <ReaderMark size={60} />
+    <h1>{t.emptyTitle}</h1>
+    <div>
+      <button type="button" onClick={onOpen} disabled={isOpening}><Icon name="document" />{isOpening ? t.opening : t.openFile}<kbd>Ctrl O</kbd></button>
+      <button type="button" onClick={onFolder} disabled={isOpening}><Icon name="folder" />{t.openFolder}</button>
+    </div>
+  </section>;
 }
-
-export default App;

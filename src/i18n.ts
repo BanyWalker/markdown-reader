@@ -1,3 +1,5 @@
+export const accentColors = ['indigo', 'blue', 'teal', 'purple', 'clay'] as const;
+export type Accent = typeof accentColors[number];
 export type Language = 'zh-CN' | 'en';
 
 export const languageStorageKey = 'md-reader-language';
@@ -11,6 +13,8 @@ export interface Translation {
   decreaseFontSize: string;
   increaseFontSize: string;
   theme: string;
+  accent: string;
+  accentLabels: Record<Accent, string>;
   selectTheme: string;
   themeLight: string;
   themeDark: string;
@@ -47,8 +51,20 @@ export interface Translation {
   readingMode: string;
   editingMode: string;
   sidebarViews: string;
+  toggleSidebar: string;
+  toggleOutline: string;
+  pinOutline: string;
+  unpinOutline: string;
+  searchHeadings: string;
+  clearSearch: string;
+  collapseAll: string;
+  expandAll: string;
+  backToTop: string;
+  read: string;
+  edit: string;
+  collapseHeading: string;
+  expandHeading: string;
   directory: string;
-  outline: string;
   recent: string;
   openFolderToViewDocuments: string;
   documentOutline: string;
@@ -62,7 +78,6 @@ export interface Translation {
   next: string;
   closeFind: string;
   lastModifiedAt: (time: string) => string;
-  lastModified: string;
   saveChanges: string;
   unsavedChanges: (fileName: string) => string;
   cancel: string;
@@ -86,14 +101,10 @@ export interface Translation {
   directorySummary: (name: string, count: number) => string;
   recentlyOpened: string;
   clear: string;
-  folder: string;
-  file: string;
   removeItem: (name: string) => string;
   sourceEditor: string;
   emptyTitle: string;
-  emptyDescription: string;
   opening: string;
-  chooseMarkdownFile: string;
   cannotRender: string;
   viewSource: string;
   echartsChart: string;
@@ -117,8 +128,10 @@ export const translations: Record<Language, Translation> = {
     decreaseFontSize: '减小字号',
     increaseFontSize: '增大字号',
     theme: '主题',
+    accent: '强调色',
+    accentLabels: { indigo: '靛蓝', blue: '湖蓝', teal: '松绿', purple: '紫罗兰', clay: '陶棕' },
     selectTheme: '选择主题',
-    themeLight: '浅木色',
+    themeLight: '暖白',
     themeDark: '深色',
     themeWood: '木色',
     themeWhite: '纯白',
@@ -153,12 +166,24 @@ export const translations: Record<Language, Translation> = {
     readingMode: '阅读模式',
     editingMode: '编辑模式',
     sidebarViews: '侧栏视图',
-    directory: '目录',
-    outline: '大纲',
-    recent: '最近',
-    openFolderToViewDocuments: '打开文件夹后，文档会显示在这里。',
+    toggleSidebar: '切换文件侧栏',
+    toggleOutline: '切换文档大纲',
+    pinOutline: '钉住大纲',
+    unpinOutline: '取消钉住',
+    searchHeadings: '搜索标题',
+    clearSearch: '清除搜索',
+    collapseAll: '折叠全部',
+    expandAll: '展开全部',
+    backToTop: '回到顶部',
+    read: '阅读',
+    edit: '编辑',
+    collapseHeading: '折叠章节',
+    expandHeading: '展开章节',
+    directory: '文件目录',
+    recent: '最近打开',
+    openFolderToViewDocuments: '打开文件或文件夹后，在这里浏览同目录的文档。',
     documentOutline: '文档大纲',
-    headingsAppearHere: '文档标题会显示在这里。',
+    headingsAppearHere: '当前文档没有可导航的标题。',
     noRecentDocuments: '暂无最近打开记录。',
     openFile: '打开文件',
     openFolder: '打开文件夹',
@@ -168,7 +193,6 @@ export const translations: Record<Language, Translation> = {
     next: '下一个',
     closeFind: '关闭查找',
     lastModifiedAt: (time) => `文件最后修改时间：${time}`,
-    lastModified: '最后修改：',
     saveChanges: '保存修改？',
     unsavedChanges: (fileName) => `“${fileName}”有未保存的修改。`,
     cancel: '取消',
@@ -192,14 +216,10 @@ export const translations: Record<Language, Translation> = {
     directorySummary: (name, count) => `目录 · ${name} · ${count}`,
     recentlyOpened: '最近打开',
     clear: '清空',
-    folder: '文件夹',
-    file: '文件',
     removeItem: (name) => `移除 ${name}`,
     sourceEditor: '文档源码编辑器',
-    emptyTitle: '安静地阅读，专注于文字。',
-    emptyDescription: '打开一个本地 Markdown 文件，即可获得清晰、舒适的阅读体验。',
+    emptyTitle: '打开文档，开始阅读',
     opening: '正在打开…',
-    chooseMarkdownFile: '选择 Markdown 文件',
     cannotRender: '无法渲染',
     viewSource: '查看原始内容',
     echartsChart: 'ECharts 图表',
@@ -221,8 +241,10 @@ export const translations: Record<Language, Translation> = {
     decreaseFontSize: 'Decrease font size',
     increaseFontSize: 'Increase font size',
     theme: 'Theme',
+    accent: 'Accent',
+    accentLabels: { indigo: 'Indigo', blue: 'Blue', teal: 'Teal', purple: 'Violet', clay: 'Clay' },
     selectTheme: 'Select theme',
-    themeLight: 'Light',
+    themeLight: 'Warm',
     themeDark: 'Dark',
     themeWood: 'Wood',
     themeWhite: 'White',
@@ -257,12 +279,24 @@ export const translations: Record<Language, Translation> = {
     readingMode: 'Reading mode',
     editingMode: 'Editing mode',
     sidebarViews: 'Sidebar views',
-    directory: 'Directory',
-    outline: 'Outline',
+    toggleSidebar: 'Toggle sidebar',
+    toggleOutline: 'Toggle outline',
+    pinOutline: 'Pin outline',
+    unpinOutline: 'Unpin outline',
+    searchHeadings: 'Search headings',
+    clearSearch: 'Clear search',
+    collapseAll: 'Collapse all',
+    expandAll: 'Expand all',
+    backToTop: 'Back to top',
+    read: 'Read',
+    edit: 'Edit',
+    collapseHeading: 'Collapse section',
+    expandHeading: 'Expand section',
+    directory: 'Files',
     recent: 'Recent',
-    openFolderToViewDocuments: 'Open a folder to see its documents here.',
-    documentOutline: 'Document outline',
-    headingsAppearHere: 'Document headings will appear here.',
+    openFolderToViewDocuments: 'Open a file or folder to browse its documents here.',
+    documentOutline: 'Outline',
+    headingsAppearHere: 'This document has no headings.',
     noRecentDocuments: 'No recently opened documents.',
     openFile: 'Open file',
     openFolder: 'Open folder',
@@ -272,7 +306,6 @@ export const translations: Record<Language, Translation> = {
     next: 'Next',
     closeFind: 'Close find',
     lastModifiedAt: (time) => `Last modified: ${time}`,
-    lastModified: 'Last modified:',
     saveChanges: 'Save changes?',
     unsavedChanges: (fileName) => `“${fileName}” has unsaved changes.`,
     cancel: 'Cancel',
@@ -296,14 +329,10 @@ export const translations: Record<Language, Translation> = {
     directorySummary: (name, count) => `Directory · ${name} · ${count}`,
     recentlyOpened: 'Recently opened',
     clear: 'Clear',
-    folder: 'Folder',
-    file: 'File',
     removeItem: (name) => `Remove ${name}`,
     sourceEditor: 'Document source editor',
-    emptyTitle: 'Read quietly. Focus on the words.',
-    emptyDescription: 'Open a local Markdown file for a clear, comfortable reading experience.',
+    emptyTitle: 'Open a document to start reading',
     opening: 'Opening…',
-    chooseMarkdownFile: 'Choose a Markdown file',
     cannotRender: 'could not be rendered',
     viewSource: 'View source',
     echartsChart: 'ECharts chart',
