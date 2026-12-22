@@ -371,7 +371,7 @@ export default function App() {
   const [theme, setTheme] = useState<Theme>(getSavedTheme);
   const [accent, setAccent] = useState<Accent>(() => {
     const saved = localStorage.getItem(accentStorageKey);
-    return accentColors.find((color) => color === saved) ?? 'indigo';
+    return accentColors.find((color) => color === saved) ?? 'teal';
   });
   const [language, setLanguage] = useState<Language>(getSavedLanguage);
   const [viewMode, setViewMode] = useState<ViewMode>('reading');
@@ -1388,7 +1388,7 @@ export default function App() {
       - pane.getBoundingClientRect().top;
     pane.scrollTo({ top: Math.max(0, targetPosition - 24) });
     if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      heading.animate([{ backgroundColor: 'var(--nav-tint)' }, { backgroundColor: 'transparent' }], {
+      heading.animate([{ backgroundColor: 'var(--accent-soft)' }, { backgroundColor: 'transparent' }], {
         duration: 1100, delay: 240
       });
     }
@@ -1889,14 +1889,14 @@ export default function App() {
                   {themeLabels[option]}
                 </button>)}
               </div>
-              <div className="settings-row"><span>{t.accent}</span>
-                <div className="accent-options" role="group" aria-label={t.accent}>
-                  {accentColors.map((option) => <button key={option} type="button" data-accent={option}
-                    title={t.accentLabels[option]} aria-label={t.accentLabels[option]}
-                    aria-pressed={accent === option} onClick={() => setAccent(option)}>
-                    {accent === option ? <Icon name="check" size={15} /> : null}
-                  </button>)}
-                </div>
+              <div className="accent-options" role="group" aria-label={t.accent}>
+                {accentColors.map((option) => <button key={option} type="button" data-accent={option}
+                  aria-pressed={accent === option} onClick={() => setAccent(option)}>
+                  <span className="accent-swatch" aria-hidden="true">
+                    {accent === option ? <Icon name="check" size={13} /> : null}
+                  </span>
+                  {t.accentLabels[option]}
+                </button>)}
               </div>
             </section> : null}
           </div>
