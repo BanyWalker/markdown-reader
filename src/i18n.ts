@@ -53,7 +53,6 @@ export interface Translation {
   editingMode: string;
   sidebarViews: string;
   toggleSidebar: string;
-  toggleOutline: string;
   pinOutline: string;
   unpinOutline: string;
   searchHeadings: string;
@@ -136,7 +135,7 @@ export const translations: Record<Language, Translation> = {
     themeDark: '深色',
     themeWood: '木色',
     themeWhite: '纯白',
-    cannotRevealFile: '无法在文件资源管理器中定位该文件。',
+    cannotRevealFile: '无法在文件资源管理器中定位此项目。',
     skippedFiles: (count) => `已跳过 ${count} 个无法识别的文件。`,
     cannotOpenFile: '无法打开该文件。',
     cannotOpenFolder: '无法打开该文件夹。',
@@ -168,7 +167,6 @@ export const translations: Record<Language, Translation> = {
     editingMode: '编辑模式',
     sidebarViews: '侧栏视图',
     toggleSidebar: '切换文件侧栏',
-    toggleOutline: '切换文档大纲',
     pinOutline: '钉住大纲',
     unpinOutline: '取消钉住',
     searchHeadings: '搜索标题',
@@ -249,7 +247,7 @@ export const translations: Record<Language, Translation> = {
     themeDark: 'Dark',
     themeWood: 'Wood',
     themeWhite: 'White',
-    cannotRevealFile: 'Unable to reveal this file in File Explorer.',
+    cannotRevealFile: 'Unable to reveal this item in File Explorer.',
     skippedFiles: (count) => `Skipped ${count} unsupported file${count === 1 ? '' : 's'}.`,
     cannotOpenFile: 'Unable to open this file.',
     cannotOpenFolder: 'Unable to open this folder.',
@@ -281,7 +279,6 @@ export const translations: Record<Language, Translation> = {
     editingMode: 'Editing mode',
     sidebarViews: 'Sidebar views',
     toggleSidebar: 'Toggle sidebar',
-    toggleOutline: 'Toggle outline',
     pinOutline: 'Pin outline',
     unpinOutline: 'Unpin outline',
     searchHeadings: 'Search headings',

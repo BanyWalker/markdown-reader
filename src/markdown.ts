@@ -18,6 +18,7 @@ export interface TableOfContentsItem {
   id: string;
   level: number;
   text: string;
+  sourceLine: number;
 }
 
 export interface RenderedMarkdown {
@@ -230,7 +231,17 @@ markdown.renderer.rules.image = (tokens, index, options, environment, self) => {
 };
 
 export function renderMarkdown(source: string, baseDirectory: string, language: Language): RenderedMarkdown {
-  const unsafeHtml = markdown.render(source, { baseDirectory, language });
+  const env = { baseDirectory, language };
+  const tokens = markdown.parse(source, env);
+  // Use the parser's unique anchor and zero-based line, including for repeated
+  // headings, Setext headings and headings containing inline formatting.
+  const sourceLines = new Map<string, number>();
+  for (const token of tokens) {
+    if (token.type !== 'heading_open' || !token.map) continue;
+    const id = token.attrGet('id');
+    if (id) sourceLines.set(id, token.map[0]);
+  }
+  const unsafeHtml = markdown.renderer.render(tokens, markdown.options, env);
   const sanitizedHtml = DOMPurify.sanitize(unsafeHtml, {
     USE_PROFILES: { html: true },
     ALLOWED_URI_REGEXP: /^(?:(?:https?|asset):|[^a-z]|[a-z+.\-]+(?:[^a-z+.\-:]|$))/i
@@ -246,8 +257,9 @@ export function renderMarkdown(source: string, baseDirectory: string, language: 
     const id = heading.id;
     const text = heading.textContent?.trim() ?? '';
 
-    return id && text
-      ? [{ id, level: Number(heading.tagName.slice(1)), text }]
+    const sourceLine = sourceLines.get(id);
+    return id && text && sourceLine !== undefined
+      ? [{ id, level: Number(heading.tagName.slice(1)), text, sourceLine }]
       : [];
   });
 

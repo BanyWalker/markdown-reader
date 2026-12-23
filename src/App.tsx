@@ -208,29 +208,23 @@ function formatTime(timestamp: number, language: Language, includeYear = false) 
   }).format(timestamp);
 }
 
-function splitSourceLines(content: string) {
-  return content.split(/\r\n|\r|\n/);
+interface SourceHeading {
+  id: string;
+  line: number;
+  offset: number;
+  top: number;
 }
 
-function normalizeHeadingText(value: string) {
-  return value
-    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
-    .replace(/[\\`*_~]/g, '')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .toLocaleLowerCase();
-}
-
-function getSourceHeadingLine(content: string, heading: TableOfContentsItem) {
-  const target = normalizeHeadingText(heading.text);
-  const lines = splitSourceLines(content);
-  const headingPattern = /^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$/;
-  return lines.findIndex((line) => {
-    const match = line.match(headingPattern);
-    if (!match || match[1].length !== heading.level) return false;
-    return normalizeHeadingText(match[2]) === target;
-  });
+// The current section starts at the last heading above the reading line.
+function headingAtLine<T>(items: T[], top: (item: T) => number, line: number) {
+  let low = 0;
+  let high = items.length;
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2);
+    if (top(items[mid]) <= line) low = mid + 1;
+    else high = mid;
+  }
+  return items[Math.max(0, low - 1)];
 }
 
 async function writeClipboardText(text: string) {
@@ -418,7 +412,7 @@ export default function App() {
   const tabsRef = useRef<DocumentTab[]>([]);
   const activeTabIdRef = useRef<string | null>(null);
   const closeTabQueueRef = useRef<string[]>([]);
-  const pendingHeadingRef = useRef<string | null>(null);
+  const sourceHeadingsRef = useRef<SourceHeading[]>([]);
   const programmaticHeadingRef = useRef<string | null>(null);
   const programmaticHeadingTimerRef = useRef<number | null>(null);
   const startupInitializationRef = useRef(false);
@@ -685,43 +679,16 @@ export default function App() {
     localStorage.setItem(scrollPositionStorageKey, JSON.stringify(scrollPositionsRef.current));
   }
 
-  function getSourceLayout() {
-    const pane = readingPaneRef.current;
-    const editor = sourceEditorRef.current;
-    const sourceEditor = editor?.closest<HTMLElement>('.source-editor');
-    if (!pane || !editor || !sourceEditor) return null;
-
-    const paneRect = pane.getBoundingClientRect();
-    const sourceEditorRect = sourceEditor.getBoundingClientRect();
-    const sourceEditorStyle = getComputedStyle(sourceEditor);
-    const editorStyle = getComputedStyle(editor);
-    const lineHeight = Number.parseFloat(editorStyle.lineHeight)
-      || Number.parseFloat(sourceEditorStyle.lineHeight)
-      || 22;
-    const topPadding = (Number.parseFloat(sourceEditorStyle.paddingTop) || 0)
-      + (Number.parseFloat(editorStyle.paddingTop) || 0);
-    const documentTop = sourceEditorRect.top - paneRect.top + pane.scrollTop;
-    return { pane, lineHeight, topPadding, documentTop };
-  }
-
-  function getSourceHeadingPositions() {
-    if (!rendered) return [];
-    const layout = getSourceLayout();
-    if (!layout) return [];
-    return rendered.headings.flatMap((heading) => {
-      const line = getSourceHeadingLine(draftContent, heading);
-      return line >= 0
-        ? [{ heading, line, top: layout.documentTop + layout.topPadding + line * layout.lineHeight }]
-        : [];
-    });
-  }
-
   function getActiveSourceHeading() {
-    const layout = getSourceLayout();
-    if (!layout) return undefined;
-    return getSourceHeadingPositions()
-      .filter((item) => item.top <= layout.pane.scrollTop + 120)
-      .at(-1);
+    const pane = readingPaneRef.current;
+    const positions = sourceHeadingsRef.current;
+    if (!pane || !positions.length) return;
+    if (programmaticHeadingRef.current) {
+      const selected = positions.find((item) => item.id === programmaticHeadingRef.current);
+      if (selected) return selected;
+    }
+    if (pane.scrollTop > 0 && pane.scrollTop >= pane.scrollHeight - pane.clientHeight - 1) return positions.at(-1);
+    return headingAtLine(positions, (item) => item.top, pane.scrollTop + 84);
   }
 
   function findHeading(id: string) {
@@ -740,15 +707,8 @@ export default function App() {
 
     // Only measure the headings needed to locate the current reading line.
     const line = pane.getBoundingClientRect().top + 84;
-    let low = 0;
-    let high = headings.length;
-    while (low < high) {
-      const mid = Math.floor((low + high) / 2);
-      const top = findHeading(headings[mid].id)?.getBoundingClientRect().top ?? Infinity;
-      if (top <= line) low = mid + 1;
-      else high = mid;
-    }
-    return findHeading(headings[Math.max(0, low - 1)].id);
+    const active = headingAtLine(headings, (item) => findHeading(item.id)?.getBoundingClientRect().top ?? Infinity, line);
+    return findHeading(active.id);
   }
 
   function saveCurrentScrollPosition() {
@@ -765,10 +725,9 @@ export default function App() {
       if (active) anchorOffset = active.getBoundingClientRect().top - pane.getBoundingClientRect().top;
     } else {
       const active = getActiveSourceHeading();
-      activeId = active?.heading.id;
+      activeId = active?.id;
       sourceLine = active?.line;
-      const layout = getSourceLayout();
-      anchorOffset = active && layout ? active.top - pane.scrollTop : undefined;
+      anchorOffset = active ? active.top - pane.scrollTop : undefined;
     }
 
     scrollPositionsRef.current[normalizeFilePath(file.filePath)] = {
@@ -844,9 +803,9 @@ export default function App() {
     openTabNow(readerFile, shouldRecord);
   }
 
-  async function revealFileInExplorer(readerFile: MarkdownFile) {
+  async function revealInExplorer(path: string) {
     try {
-      await revealItemInDir(readerFile.filePath);
+      await revealItemInDir(path);
     } catch {
       showToast(t.cannotRevealFile, 'error');
     }
@@ -1054,7 +1013,6 @@ export default function App() {
 
   function changeViewMode(nextViewMode: ViewMode) {
     if (nextViewMode === viewMode) return;
-    if (nextViewMode !== 'reading') pendingHeadingRef.current = null;
     if (scrollSaveTimerRef.current !== null) {
       window.clearTimeout(scrollSaveTimerRef.current);
       scrollSaveTimerRef.current = null;
@@ -1069,7 +1027,7 @@ export default function App() {
     const editor = sourceEditorRef.current;
     const query = findQuery.trim();
     if (!editor || !query) return;
-    const normalizedContent = draftContent.toLocaleLowerCase();
+    const normalizedContent = editor.value.toLocaleLowerCase();
     const normalizedQuery = query.toLocaleLowerCase();
     const nextIndex = normalizedContent.indexOf(normalizedQuery, editor.selectionEnd);
     const matchIndex = nextIndex >= 0 ? nextIndex : normalizedContent.indexOf(normalizedQuery);
@@ -1362,20 +1320,13 @@ export default function App() {
   }, [tabContextMenu]);
 
   function scrollToHeading(id: string) {
-    setActiveHeading(id);
-    if (viewMode === 'source') {
-      pendingHeadingRef.current = id;
-      changeViewMode('reading');
-      return;
-    }
-    scrollReadingToHeading(id);
-  }
-
-  function scrollReadingToHeading(id: string) {
     const pane = readingPaneRef.current;
-    const heading = findHeading(id);
-    if (!pane || !heading) return;
+    if (!pane) return;
+    const heading = viewMode === 'reading' ? findHeading(id) : null;
+    const source = viewMode === 'source' ? sourceHeadingsRef.current.find((item) => item.id === id) : null;
+    if (!heading && !source) return;
 
+    setActiveHeading(id);
     programmaticHeadingRef.current = id;
     if (programmaticHeadingTimerRef.current !== null) window.clearTimeout(programmaticHeadingTimerRef.current);
     programmaticHeadingTimerRef.current = window.setTimeout(() => {
@@ -1383,13 +1334,21 @@ export default function App() {
       if (programmaticHeadingRef.current === id) programmaticHeadingRef.current = null;
     }, 1000);
 
+    if (source) {
+      const editor = sourceEditorRef.current;
+      editor?.focus({ preventScroll: true });
+      editor?.setSelectionRange(source.offset, source.offset);
+      pane.scrollTo({ top: source.top - 24, behavior: 'instant' });
+      return;
+    }
+    if (!heading) return;
     const targetPosition = pane.scrollTop
       + heading.getBoundingClientRect().top
       - pane.getBoundingClientRect().top;
-    pane.scrollTo({ top: Math.max(0, targetPosition - 24) });
+    pane.scrollTo({ top: targetPosition - 24, behavior: 'instant' });
     if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
       heading.animate([{ backgroundColor: 'var(--accent-soft)' }, { backgroundColor: 'transparent' }], {
-        duration: 1100, delay: 240
+        duration: 900
       });
     }
   }
@@ -1399,7 +1358,7 @@ export default function App() {
     if (!pane || !rendered) return;
     setActiveHeading(viewMode === 'reading'
       ? getActiveReadingHeading(pane)?.id ?? ''
-      : getActiveSourceHeading()?.heading.id ?? '');
+      : getActiveSourceHeading()?.id ?? '');
   }
 
   function handlePaneScroll() {
@@ -1413,6 +1372,7 @@ export default function App() {
     const observer = new ResizeObserver(updateReadingLocation);
     observer.observe(pane);
     if (articleRef.current) observer.observe(articleRef.current);
+    if (sourceEditorRef.current) observer.observe(sourceEditorRef.current);
     return () => observer.disconnect();
   }, [rendered, viewMode]);
 
@@ -1505,12 +1465,12 @@ export default function App() {
       window.requestAnimationFrame(() => {
         const pane = readingPaneRef.current;
         const position = scrollPositionsRef.current[normalizeFilePath(file.filePath)];
-        if (!pane) return;
+        if (!pane || restoredDocumentRef.current !== restoreKey || programmaticHeadingRef.current) return;
         if (!position) {
           // The reading pane is reused when switching tabs. A document with
           // no saved position must start at the beginning instead of inheriting
           // the previous document's scrollTop.
-          pane.scrollTop = 0;
+          pane.scrollTo({ top: 0, behavior: 'instant' });
           setActiveHeading('');
           return;
         }
@@ -1526,35 +1486,19 @@ export default function App() {
             : position.progress * scrollableHeight;
         } else if (viewMode === 'source' && (modeChanged || position.modifiedAt !== file.modifiedAt)) {
           const sourceAnchor = position.anchorId
-            ? getSourceHeadingPositions().find((item) => item.heading.id === position.anchorId)
+            ? sourceHeadingsRef.current.find((item) => item.id === position.anchorId)
             : undefined;
           targetPosition = sourceAnchor && Number.isFinite(position.anchorOffset)
             ? sourceAnchor.top - position.anchorOffset!
             : position.progress * scrollableHeight;
         }
 
-        pane.scrollTop = Math.min(Math.max(targetPosition, 0), Math.max(scrollableHeight, 0));
+        pane.scrollTo({ top: targetPosition, behavior: 'instant' });
         updateReadingLocation();
       });
     });
     return () => window.cancelAnimationFrame(frame);
   }, [file, rendered, viewMode]);
-
-  useEffect(() => {
-    const headingId = pendingHeadingRef.current;
-    if (!headingId || viewMode !== 'reading' || !rendered) return;
-    let frame = 0;
-    const firstFrame = window.requestAnimationFrame(() => {
-      frame = window.requestAnimationFrame(() => {
-        scrollReadingToHeading(headingId);
-        pendingHeadingRef.current = null;
-      });
-    });
-    return () => {
-      window.cancelAnimationFrame(firstFrame);
-      if (frame) window.cancelAnimationFrame(frame);
-    };
-  }, [rendered, viewMode]);
 
   useEffect(() => {
     const article = articleRef.current;
@@ -1843,7 +1787,8 @@ export default function App() {
       style={{ '--sidebar-width': `${leftWidth}px` } as CSSProperties}>
       <header className="titlebar">
         <div className="window-title">
-          {sidebarHidden ? <>{sidebarToggle}<button type="button" className="icon-button" title={`${t.openFile} (Ctrl+O)`} aria-label={t.openFile} onClick={openMarkdown} disabled={isOpening}><Icon name="plus" /></button></> : null}
+          {sidebarToggle}
+          {sidebarHidden ? <button type="button" className="icon-button" title={`${t.openFile} (Ctrl+O)`} aria-label={t.openFile} onClick={openMarkdown} disabled={isOpening}><Icon name="plus" /></button> : null}
           {tabs.length ? <div className="document-tabs" role="tablist" aria-label={t.openDocuments} onContextMenu={(event) => { if (event.target === event.currentTarget) openTabContextMenu(event, null); }}>
             {tabs.map((tab) => {
               const dirty = tab.draftContent !== tab.file.content;
@@ -1860,7 +1805,7 @@ export default function App() {
           {file ? <>{file.encoding !== 'UTF-8' ? <span className="encoding-badge" title={t.fileEncoding(encodingLabels[file.encoding] ?? file.encoding, file.hasBom)}>{encodingLabels[file.encoding] ?? file.encoding}</span> : null}{file.isReadOnly ? <span className="readonly-badge" title={t.readOnlyFile}>{t.readOnly}</span> : null}</> : null}
           {file ? <div className="document-info">
             <button type="button" title={`${t.revealFileTitle}\n${fileDetails}`} aria-label={t.revealFile(file.fileName)}
-              aria-description={fileDetails} onClick={() => void revealFileInExplorer(file)}>
+              aria-description={fileDetails} onClick={() => void revealInExplorer(file.filePath)}>
               <Icon name="folder" size={16} /><span>{directoryName}</span>
             </button>
             <span title={t.lastModifiedAt(modifiedTime)}><Icon name="clock" size={14} />{modifiedTime}</span>
@@ -1905,7 +1850,6 @@ export default function App() {
       <div className="app-layout">
         {!sidebarHidden ? <>
         <aside className="sidebar">
-          <div className="sidebar-brand"><ReaderMark size={29} />MD Reader{sidebarToggle}</div>
           <nav className="sidebar-navigation" aria-label={t.sidebarViews}>
             <button type="button" aria-pressed={sidebarTab === 'directory'} aria-keyshortcuts="Alt+1" onClick={() => setSidebarTab('directory')}>
               <Icon name="files" />{t.directory}<kbd>Alt 1</kbd>
@@ -1917,7 +1861,7 @@ export default function App() {
           {sidebarTab === 'directory' ? (
             directoryProjects.length ? <div className="directory-projects">{directoryProjects.map((project) =>
               <FileList key={normalizeFilePath(project.directoryPath)} {...project} activePath={file?.filePath}
-                onSelect={selectFile} onReveal={revealFileInExplorer} onExpand={directoryLoader.prioritize} t={t} />
+                onSelect={selectFile} onReveal={revealInExplorer} onExpand={directoryLoader.prioritize} t={t} />
             )}</div> : <p className="nav-empty">{t.openFolderToViewDocuments}</p>
           ) : (
             history.length ? <RecentHistory history={history} isOpening={isOpening} onOpen={openHistoryEntry} onRemove={removeHistory}
@@ -1951,7 +1895,9 @@ export default function App() {
           onPointerDown={() => { programmaticHeadingRef.current = null; }}>
           {file ? (
             viewMode === 'source' ? <>
-              <SourceEditor content={draftContent} onChange={setDraftContent} editorRef={sourceEditorRef} onFind={() => setIsFindOpen(true)} readOnly={file.isReadOnly} t={t} />
+              <SourceEditor content={draftContent} onChange={setDraftContent} editorRef={sourceEditorRef}
+                headings={rendered!.headings} positionsRef={sourceHeadingsRef}
+                onFind={() => setIsFindOpen(true)} readOnly={file.isReadOnly} t={t} />
               {isFindOpen ? <div className="find-bar"><input value={findQuery} onChange={(event) => setFindQuery(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') findNextInSource(); if (event.key === 'Escape') setIsFindOpen(false); }} placeholder={t.find} aria-label={t.findSource} autoFocus /><button type="button" onClick={findNextInSource}>{t.next}</button><button type="button" onClick={() => setIsFindOpen(false)} aria-label={t.closeFind}>×</button></div> : null}
             </> : rendered ?
               <article ref={articleRef} className="markdown-body" style={{ '--reader-font-size': `${fontSize}px` } as CSSProperties} onClick={handleArticleClick} dangerouslySetInnerHTML={renderedMarkup} />
@@ -1964,7 +1910,10 @@ export default function App() {
           inputRef={searchHeadingRef} t={t} onClose={closeOutline}
           onSelect={(id) => {
             scrollToHeading(id);
-            if (!outlinePinned) closeOutline();
+            if (!outlinePinned) {
+              if (viewMode === 'source') changeOutlineMode('closed');
+              else closeOutline();
+            }
           }}
           onBackToTop={() => {
             programmaticHeadingRef.current = null;
@@ -1990,6 +1939,7 @@ export default function App() {
 interface DirectoryTreeNode {
   name: string;
   path: string;
+  absolutePath: string;
   request?: PendingDirectory;
   directories: DirectoryTreeNode[];
   files: MarkdownFile[];
@@ -2036,7 +1986,8 @@ function getDefaultDirectoryFile(files: MarkdownFile[], directoryPath: string) {
 }
 
 function buildDirectoryTree(files: MarkdownFile[], pending: PendingDirectory[], directoryPath: string): DirectoryTreeNode {
-  const root: DirectoryTreeNode = { name: '', path: '', directories: [], files: [] };
+  const root: DirectoryTreeNode = { name: '', path: '', absolutePath: directoryPath, directories: [], files: [] };
+  const separator = directoryPath.includes('\\') ? '\\' : '/';
   const directoriesByPath = new Map<string, DirectoryTreeNode>();
   const byDirectory = new Map([[normalizeFilePath(directoryPath), root]]);
   function findDirectory(absolutePath: string) {
@@ -2051,7 +2002,8 @@ function buildDirectoryTree(files: MarkdownFile[], pending: PendingDirectory[], 
       const key = normalizeFilePath(path);
       let child = directoriesByPath.get(key);
       if (!child) {
-        child = { name: part, path, directories: [], files: [] };
+        const absolutePath = current.absolutePath.replace(/[\\/]$/, '') + separator + part;
+        child = { name: part, path, absolutePath, directories: [], files: [] };
         current.directories.push(child);
         directoriesByPath.set(key, child);
       }
@@ -2086,7 +2038,7 @@ function getInitialExpandedDirectories(directoryPath: string, activePath: string
 interface FileListProps extends DirectoryProject {
   activePath?: string;
   onSelect: (file: MarkdownFile) => void;
-  onReveal: (file: MarkdownFile) => void;
+  onReveal: (path: string) => void;
   onExpand: (request: PendingDirectory) => void;
   t: Translation;
 }
@@ -2122,41 +2074,50 @@ function FileList({ files, pending, directoryPath, activePath, revealActiveDirec
     });
   }
 
-  function renderFiles(items: MarkdownFile[], level: number) {
-    const paddingLeft = level === 0 ? 0 : directoryIconOffset + (level - 1) * directoryIndentSize;
-    return items.map((item) => {
-      const isActive = item.filePath === activePath;
-      return <div ref={isActive ? activeFileRef : undefined} key={item.filePath} className={isActive ? 'file-item active' : 'file-item'} style={{ paddingLeft: `${paddingLeft}px` }}><button className="file-select" type="button" onClick={() => onSelect(item)} title={item.filePath}><Icon name="document" size={16} /><span>{item.fileName}</span></button>{isActive ? <button className="file-reveal" type="button" onClick={() => onReveal(item)} aria-label={t.revealFile(item.fileName)} title={t.revealFileTitle}><RevealIcon /></button> : null}</div>;
-    });
+  function renderRevealButton(path: string, name: string) {
+    return <button type="button" className="icon-button file-reveal" onClick={() => onReveal(path)}
+      aria-label={t.revealFile(name)} title={t.revealFileTitle}>
+      <Icon name="reveal" size={17} />
+    </button>;
   }
 
-  function renderChildren(parent: DirectoryTreeNode, level: number): ReactNode {
-    return <div className="directory-children">
-      {parent.directories.map((node) => {
-        const isExpanded = expandedDirectories[node.path] ?? false;
-        return <div className="directory-node" key={node.path}>
-          <button className="directory-item" style={{ paddingLeft: level * directoryIndentSize }} type="button" onClick={() => toggleDirectory(node)} aria-expanded={isExpanded} title={node.path}>
-            <span className={isExpanded ? 'directory-chevron expanded' : 'directory-chevron'} aria-hidden="true" /><Icon name="folder" size={16} /><span>{node.name}</span>
-          </button>
-          {isExpanded ? renderChildren(node, level + 1) : null}
-        </div>;
-      })}
-      {renderFiles(parent.files, level)}
-      {parent.request ? <div className="directory-loading" role="status" style={{ paddingLeft: directoryIconOffset + (level - 1) * directoryIndentSize }}>{t.loadingFiles}</div> : null}
+  function renderDirectory(node: DirectoryTreeNode, level: number): ReactNode {
+    const isRoot = node === tree;
+    const expanded = expandedDirectories[node.path] ?? isRoot;
+    const name = isRoot ? directoryName : node.name;
+    const paddingLeft = directoryIconOffset + level * directoryIndentSize;
+    return <div className="directory-node" key={node.path}>
+      <div className="tree-row">
+        <button className={isRoot ? 'directory-item directory-root' : 'directory-item'} type="button"
+          style={isRoot ? undefined : { paddingLeft: level * directoryIndentSize }}
+          onClick={() => toggleDirectory(node)} aria-expanded={expanded} title={node.absolutePath}>
+          <span className={expanded ? 'directory-chevron expanded' : 'directory-chevron'} aria-hidden="true" />
+          {!isRoot && <Icon name="folder" size={16} />}
+          <span>{name}</span>
+          {isRoot && <span className="nav-count" title={t.directorySummary(name, files.length)}>{files.length}</span>}
+        </button>
+        {renderRevealButton(node.absolutePath, name)}
+      </div>
+      {expanded && <div className="directory-children">
+        {node.directories.map((child) => renderDirectory(child, level + 1))}
+        {node.files.map((item) => {
+          const isActive = item.filePath === activePath;
+          return <div key={item.filePath} ref={isActive ? activeFileRef : undefined}
+            className={isActive ? 'tree-row file-item active' : 'tree-row file-item'}>
+            <button className="file-select" type="button" onClick={() => onSelect(item)}
+              style={{ paddingLeft }} title={item.filePath}>
+              <Icon name="document" size={16} /><span>{item.fileName}</span>
+            </button>
+            {renderRevealButton(item.filePath, item.fileName)}
+          </div>;
+        })}
+        {node.request && <div className="directory-loading" role="status" style={{ paddingLeft }}>{t.loadingFiles}</div>}
+      </div>}
     </div>;
   }
 
-  const isRootExpanded = expandedDirectories[''] ?? true;
-  return <section className={isRootExpanded ? 'file-list' : 'file-list collapsed'} aria-label={t.directoryDocuments}>
-    <div className="file-list-items">
-      <div className="directory-node directory-tree-root">
-        <button className="directory-item directory-root" type="button" onClick={() => toggleDirectory(tree)} aria-expanded={isRootExpanded} title={directoryPath}>
-          <span className={isRootExpanded ? 'directory-chevron expanded' : 'directory-chevron'} aria-hidden="true" /><span title={directoryName}>{directoryName}</span>
-          <span className="nav-count" title={t.directorySummary(directoryName, files.length)}>{files.length}</span>
-        </button>
-        {isRootExpanded ? renderChildren(tree, 1) : null}
-      </div>
-    </div>
+  return <section className="file-list" aria-label={t.directoryDocuments}>
+    {renderDirectory(tree, 0)}
   </section>;
 }
 
@@ -2173,10 +2134,6 @@ function RecentHistory({ history, isOpening, onOpen, onRemove, onClear, language
   </section>;
 }
 
-function RevealIcon() {
-  return <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3.5 7h6l1.8 2h9.2v8.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z" /><path d="M3.5 9h17M14 13.5h5M16.5 11l2.5 2.5-2.5 2.5" /></svg>;
-}
-
 function SettingsIcon() {
   return <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.09a2 2 0 0 1 1 1.74v.5a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.38a2 2 0 0 0-.73-2.73l-.15-.09a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2Z" /><circle cx="12" cy="12" r="3" /></svg>;
 }
@@ -2185,38 +2142,96 @@ function EditIcon() {
   return <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m4.5 19.5 4.1-1 9.5-9.5a2.1 2.1 0 0 0-3-3l-9.5 9.5z" /><path d="m13.5 7.5 3 3" /></svg>;
 }
 
-function SourceEditor({ content, onChange, editorRef, onFind, readOnly = false, t }: { content: string; onChange: (content: string) => void; editorRef: RefObject<HTMLTextAreaElement | null>; onFind: () => void; readOnly?: boolean; t: Translation; }) {
-  // Text files can use LF, CRLF, or legacy standalone CR line endings. The
-  // textarea renders all of them as line breaks, so the gutter must count the
-  // same way or its numbers can stop before the rest of the document.
-  const lineNumbers = Array.from({ length: content.split(/\r\n|\r|\n/).length }, (_, index) => index + 1).join('\n');
+interface SourceEditorProps {
+  content: string;
+  onChange: (content: string) => void;
+  editorRef: RefObject<HTMLTextAreaElement | null>;
+  headings: TableOfContentsItem[];
+  positionsRef: RefObject<SourceHeading[]>;
+  onFind: () => void;
+  readOnly: boolean;
+  t: Translation;
+}
+
+function SourceEditor({ content, onChange, editorRef, headings, positionsRef, onFind, readOnly, t }: SourceEditorProps) {
+  const mirrorRef = useRef<HTMLDivElement>(null);
   const lineNumbersRef = useRef<HTMLPreElement>(null);
-
-  function resizeEditor() {
-    const editor = editorRef.current;
-    if (!editor) return;
-    editor.style.height = '0px';
-    editor.style.height = `${Math.max(editor.scrollHeight, window.innerHeight - 114)}px`;
-  }
-
-  useLayoutEffect(resizeEditor, [content]);
+  // Textarea selection offsets use LF even for files saved with CRLF or CR.
+  const source = useMemo(() => content.replace(/\r\n?/g, '\n'), [content]);
+  const { starts, blocks } = useMemo(() => {
+    const starts = [0];
+    for (let i = source.indexOf('\n'); i >= 0; i = source.indexOf('\n', i + 1)) starts.push(i + 1);
+    // Keep Range measurements local. Measuring each line against one large
+    // text node makes Chromium scan the whole document for every line.
+    const blockSize = 128;
+    const blocks = [];
+    for (let line = 0; line < starts.length; line += blockSize) {
+      const end = Math.min(line + blockSize, starts.length);
+      const text = source.slice(starts[line], starts[end]);
+      blocks.push({ line, end, text: end === starts.length ? text + '\n' : text });
+    }
+    return { starts, blocks };
+  }, [source]);
 
   useLayoutEffect(() => {
-    const container = editorRef.current?.parentElement;
-    if (!container) return;
-    let width = container.clientWidth;
+    const editor = editorRef.current;
+    if (!editor) return;
+    let width = editor.clientWidth;
+    function resizeEditor() {
+      if (!editor) return;
+      editor.style.height = '0px';
+      editor.style.height = `${Math.max(editor.scrollHeight, window.innerHeight - 114)}px`;
+      width = editor.clientWidth;
+
+      const mirror = mirrorRef.current;
+      const gutter = lineNumbersRef.current;
+      const numbers = starts.map((_, index) => String(index + 1));
+      if (!mirror || !gutter) {
+        positionsRef.current = [];
+        if (gutter) gutter.textContent = numbers.join('\n');
+        return;
+      }
+
+      // Align both the gutter and the heading positions with soft-wrapped text.
+      const lineHeight = parseFloat(getComputedStyle(editor).lineHeight);
+      const range = document.createRange();
+      const tops: number[] = [];
+      const origin = mirror.offsetTop - mirror.getBoundingClientRect().top;
+      for (const [index, block] of blocks.entries()) {
+        const element = mirror.children[index];
+        const rect = element.getBoundingClientRect();
+        const wrapped = Math.round(rect.height / lineHeight) > block.end - block.line;
+        for (let line = block.line; line < block.end; line++) {
+          let row = line - block.line;
+          if (wrapped && row > 0) {
+            const offset = starts[line] - starts[block.line];
+            range.setStart(element.firstChild!, offset);
+            range.setEnd(element.firstChild!, offset + 1);
+            row = Math.floor((range.getBoundingClientRect().top - rect.top) / lineHeight);
+          }
+          const top = origin + rect.top + row * lineHeight;
+          const extra = line ? Math.round((top - tops[line - 1]) / lineHeight) - 1 : 0;
+          if (extra > 0) numbers[line] = '\n'.repeat(extra) + numbers[line];
+          tops.push(top);
+        }
+      }
+      positionsRef.current = headings.map(({ id, sourceLine }) => ({
+        id, line: sourceLine, offset: starts[sourceLine], top: tops[sourceLine]
+      })).sort((a, b) => a.line - b.line);
+      gutter.textContent = numbers.join('\n');
+    }
+
+    resizeEditor();
     const observer = new ResizeObserver(() => {
-      if (width === container.clientWidth) return;
-      width = container.clientWidth;
-      resizeEditor();
+      if (editor.clientWidth !== width) resizeEditor();
     });
-    observer.observe(container);
+    observer.observe(editor);
     window.addEventListener('resize', resizeEditor);
     return () => {
       observer.disconnect();
       window.removeEventListener('resize', resizeEditor);
     };
-  }, [editorRef]);
+  }, [editorRef, headings, starts, blocks, positionsRef]);
 
   function handleKeyDown(event: ReactKeyboardEvent<HTMLTextAreaElement>) {
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'f') {
@@ -2227,13 +2242,20 @@ function SourceEditor({ content, onChange, editorRef, onFind, readOnly = false, 
     if (readOnly || event.key !== 'Tab') return;
     event.preventDefault();
     const target = event.currentTarget;
-    const nextContent = `${content.slice(0, target.selectionStart)}  ${content.slice(target.selectionEnd)}`;
+    const nextContent = `${target.value.slice(0, target.selectionStart)}  ${target.value.slice(target.selectionEnd)}`;
     const nextSelectionStart = target.selectionStart + 2;
     onChange(nextContent);
     window.requestAnimationFrame(() => target.setSelectionRange(nextSelectionStart, nextSelectionStart));
   }
 
-  return <div className={readOnly ? 'source-editor read-only' : 'source-editor'}><pre ref={lineNumbersRef} className="source-line-numbers" aria-hidden="true">{lineNumbers}</pre><textarea ref={editorRef} value={content} readOnly={readOnly} onChange={(event) => { if (readOnly) return; onChange(event.target.value); window.requestAnimationFrame(resizeEditor); }} onKeyDown={handleKeyDown} aria-label={t.sourceEditor} spellCheck={false} /></div>;
+  return <div className={readOnly ? 'source-editor read-only' : 'source-editor'}>
+    <pre className="source-line-numbers" aria-hidden="true" ref={lineNumbersRef} />
+    {headings.length > 0 && <div className="source-measure" aria-hidden="true" ref={mirrorRef}>
+      {blocks.map(({ line, text }) => <div key={line}>{text}</div>)}
+    </div>}
+    <textarea ref={editorRef} value={content} readOnly={readOnly} onChange={(event) => onChange(event.target.value)}
+      onKeyDown={handleKeyDown} aria-label={t.sourceEditor} spellCheck={false} />
+  </div>;
 }
 
 function Dialog({ title, children }: { title: string; children: ReactNode }) {

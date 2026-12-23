@@ -32,17 +32,33 @@ function buildSections(items: TableOfContentsItem[]) {
 
 const maxMarks = 15;
 
+// Sample the whole document, always keeping the first, current and last heading.
+function getMarks(items: TableOfContentsItem[], currentId?: string) {
+  if (items.length <= maxMarks) return items;
+  const step = (items.length - 1) / (maxMarks - 1);
+  const current = items.findIndex((item) => item.id === currentId);
+  const slot = current > 0 && current < items.length - 1
+    ? Math.max(1, Math.min(maxMarks - 2, Math.round(current / step))) : -1;
+  return Array.from({ length: maxMarks }, (_, index) =>
+    items[index === slot ? current : Math.round(index * step)]);
+}
+
 export function Outline(props: OutlineProps) {
-  const { mode, setMode, toggleRef, items, activeId, onClose, t } = props;
+  const { mode, setMode, toggleRef, items, activeId, onSelect, onClose, inputRef, onBackToTop, t } = props;
   const hoverTimer = useRef<number | undefined>(undefined);
   const panelRef = useRef<HTMLElement>(null);
   const [lastMode, setLastMode] = useState(mode);
   const panelMode = mode === 'closed' ? lastMode : mode;
-  const current = useMemo(() => Math.max(0, items.findIndex((item) => item.id === activeId)), [items, activeId]);
-  // Keep the active heading visible without building a second full outline for long documents.
-  const start = Math.max(0, Math.min(current - Math.floor(maxMarks / 2), items.length - maxMarks));
+  const pinned = panelMode === 'pinned';
+  const showPanel = panelMode !== 'closed';
+  const [previewId, setPreviewId] = useState('');
 
-  useLayoutEffect(() => () => window.clearTimeout(hoverTimer.current), [mode]);
+  function clearHoverTimer() {
+    window.clearTimeout(hoverTimer.current);
+    hoverTimer.current = undefined;
+  }
+
+  useLayoutEffect(() => clearHoverTimer, [mode]);
 
   useLayoutEffect(() => {
     // Keep the panel at its previous position until its exit transitions finish.
@@ -59,48 +75,23 @@ export function Outline(props: OutlineProps) {
     return () => { cancelled = true; };
   }, [mode]);
 
-  if (panelMode === 'closed' && !items.length) return null;
-  return <div className="outline-shell" data-mode={mode} data-pinned={panelMode === 'pinned'}
-    onPointerEnter={(event) => {
-      window.clearTimeout(hoverTimer.current);
-      if (mode === 'closed' && event.pointerType === 'mouse' && !event.buttons) {
-        hoverTimer.current = window.setTimeout(() => setMode('preview'), panelMode === 'closed' ? 80 : 0);
-      }
-    }}
-    onPointerLeave={() => {
-      window.clearTimeout(hoverTimer.current);
-      if (mode === 'preview') hoverTimer.current = window.setTimeout(() => setMode('closed'), 140);
-    }}>
-    {mode !== 'pinned' && items.length > 0 ? <button type="button" ref={toggleRef} className="outline-toggle"
-      aria-label={t.documentOutline} aria-keyshortcuts="Alt+3" aria-expanded={mode !== 'closed'}
-      title={`${t.toggleOutline} (Alt+3)`} onClick={() => mode === 'open' ? onClose() : setMode('open')}>
-      {items.slice(start, start + maxMarks).map((item, index) =>
-        <span key={item.id} aria-hidden="true" data-level={item.level} className={start + index === current ? 'current' : ''} />
-      )}
-    </button> : null}
-    {panelMode !== 'closed' ? <OutlinePanel {...props} panelRef={panelRef} pinned={panelMode === 'pinned'} /> : null}
-  </div>;
-}
-
-interface PanelProps extends OutlineProps {
-  panelRef: RefObject<HTMLElement | null>;
-  pinned: boolean;
-}
-
-function OutlinePanel({ items, activeId, mode, setMode, onSelect, onClose, inputRef, onBackToTop, t, panelRef, pinned }: PanelProps) {
   const [query, setQuery] = useState('');
   const pinOrigin = useRef<DOMRect | null>(null);
   const pinLabel = pinned ? t.unpinOutline : t.pinOutline;
   const [collapsed, setCollapsed] = useState(() => new Set<string>());
   const listRef = useRef<HTMLOListElement>(null);
-  const sections = useMemo(() => buildSections(items), [items]);
+  const sections = useMemo(() => showPanel ? buildSections(items) : [], [items, showPanel]);
   const filter = query.trim().toLocaleLowerCase();
   const visible = useMemo(() => sections.filter((section) => filter
     ? section.text.toLocaleLowerCase().includes(filter)
     : !section.ancestors.some((id) => collapsed.has(id))), [sections, collapsed, filter]);
 
   const active = sections.find((section) => section.id === activeId) ?? sections[0];
-  const currentId = filter ? active?.id : active?.ancestors.find((id) => collapsed.has(id)) ?? active?.id;
+  const currentId = showPanel && !filter
+    ? active?.ancestors.find((id) => collapsed.has(id)) ?? active?.id
+    : activeId || items[0]?.id;
+  const marks = getMarks(showPanel ? visible : items, currentId);
+  const focusId = marks.find((item) => item.id === currentId)?.id ?? marks[0]?.id;
   const foldable = useMemo(() => {
     const branches = sections.filter((section) => section.branch);
     // Keep the document title open when folding a multi-section outline.
@@ -125,14 +116,23 @@ function OutlinePanel({ items, activeId, mode, setMode, onSelect, onClose, input
   }, [pinned, panelRef]);
 
   useLayoutEffect(() => {
-    const list = listRef.current;
-    if (!list) return;
-    if (!filter) list.querySelector('[aria-current]')?.scrollIntoView({ block: 'nearest' });
-  }, [currentId, filter]);
+    if (!showPanel) {
+      setQuery('');
+      setPreviewId('');
+      setCollapsed((previous) => previous.size ? new Set() : previous);
+    }
+  }, [showPanel]);
 
   useLayoutEffect(() => {
-    if (filter && listRef.current) listRef.current.scrollTop = 0;
-  }, [filter]);
+    const list = listRef.current;
+    if (!list) return;
+    if (filter) list.scrollTop = 0;
+    else list.querySelector('[aria-current]')?.scrollIntoView({ block: 'center' });
+  }, [showPanel, currentId, filter]);
+
+  useLayoutEffect(() => {
+    if (previewId) listRef.current?.querySelector('.preview')?.scrollIntoView({ block: 'center' });
+  }, [showPanel, previewId, currentId]);
 
   function toggle(id: string) {
     setCollapsed((current) => {
@@ -171,53 +171,92 @@ function OutlinePanel({ items, activeId, mode, setMode, onSelect, onClose, input
     else (index < 0 ? buttons.at(-1) : buttons[index - 1])?.focus();
   }
 
-  return <nav ref={panelRef} className="outline" aria-label={t.documentOutline} inert={mode === 'closed'} onKeyDown={handleKey}
-    onFocus={() => { if (mode === 'preview') setMode('open'); }}>
-    <div className="outline-header">
-      <strong>{t.documentOutline}</strong>
-      <button className="icon-button outline-top" type="button" title={t.backToTop} aria-label={t.backToTop} onClick={onBackToTop}><Icon name="up" size={16} /></button>
-      {foldable.length ? <button className="icon-button" type="button" disabled={Boolean(filter)}
-        title={foldLabel} aria-label={foldLabel} onClick={() => setCollapsed(folded ? new Set() : new Set(foldable.map((item) => item.id)))}>
-        <Icon name={folded ? 'expand' : 'collapse'} />
-      </button> : null}
-      <button className="icon-button outline-pin" type="button" aria-pressed={pinned}
-        aria-label={pinLabel} title={pinLabel} onClick={() => {
-          if (pinned) return onClose();
-          pinOrigin.current = panelRef.current?.getBoundingClientRect() ?? null;
-          setMode('pinned');
-        }}>
-        <Icon name="pin" size={17} />
-      </button>
-      <button className="icon-button" type="button" aria-label={t.close} title={t.close} onClick={onClose}>
-        <Icon name="close" size={16} />
-      </button>
-    </div>
-    <div className="outline-search">
-      <Icon name="search" size={16} />
-      <input ref={inputRef} value={query} onChange={(event) => setQuery(event.target.value)}
-        aria-label={t.searchHeadings} aria-keyshortcuts="Control+Shift+O"
-        placeholder={t.searchHeadings} title={`${t.searchHeadings} (Ctrl+Shift+O)`} />
-      {query ? <button type="button" aria-label={t.clearSearch} onClick={() => { setQuery(''); inputRef.current?.focus(); }}><Icon name="close" size={15} /></button>
-        : <kbd aria-hidden="true">Ctrl+Shift+O</kbd>}
-    </div>
-    {visible.length ? <ol ref={listRef} className="outline-list">
-      {visible.map((section) => {
-        const depth = section.ancestors.length;
-        const expanded = !collapsed.has(section.id);
-        const current = section.id === currentId;
-        return <li key={section.id} className={current ? 'outline-row current' : 'outline-row'}
-          data-depth={depth} style={{ paddingLeft: 6 + (filter ? 0 : depth * 16) }}>
-          {section.branch && !filter ? <button className="outline-fold" type="button" aria-expanded={expanded}
-            aria-label={`${expanded ? t.collapseHeading : t.expandHeading} ${section.text}`} onClick={() => toggle(section.id)}>
-            <Icon name="right" size={14} />
-          </button> : null}
-          <button type="button" className="outline-link" title={section.text}
-            aria-current={current ? 'location' : undefined} onClick={() => onSelect(section.id)}>
-            {filter ? <span className="outline-level">H{section.level}</span> : !section.branch ? <span className="outline-dot" /> : null}
-            <span>{section.text}</span>
-          </button>
-        </li>;
-      })}
-    </ol> : <p className="nav-empty" role="status">{filter ? t.noMatch : t.headingsAppearHere}</p>}
-  </nav>;
+  if (!showPanel && !items.length) return null;
+  return <div className="outline-shell" data-mode={mode} data-pinned={pinned}
+    onPointerEnter={clearHoverTimer}
+    onPointerLeave={() => {
+      clearHoverTimer();
+      if (mode === 'preview') hoverTimer.current = window.setTimeout(() => setMode('closed'), 140);
+    }}>
+    {mode !== 'pinned' && items.length > 0 ? <div className="outline-toggle" role="group"
+      aria-label={t.documentOutline} aria-keyshortcuts="Alt+3"
+      onBlur={() => setPreviewId('')} onPointerLeave={() => setPreviewId('')}>
+      {marks.map((item, index) => <button key={index} type="button" className="outline-mark"
+        ref={item.id === focusId ? toggleRef : null}
+        aria-label={item.text} aria-current={item.id === currentId ? 'location' : undefined}
+        data-level={item.level} data-preview={item.id === previewId}
+        tabIndex={item.id === focusId ? 0 : -1}
+        onKeyDown={(event) => {
+          if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+          event.preventDefault();
+          const next = index + (event.key === 'ArrowDown' ? 1 : -1);
+          if (!marks[next]) return;
+          const button = event.currentTarget.parentElement?.children[next] as HTMLButtonElement;
+          button.focus({ preventScroll: true });
+          setPreviewId(marks[next].id);
+          setMode('open');
+        }}
+        onPointerEnter={(event) => {
+          if (event.pointerType !== 'mouse' || event.buttons) return;
+          setPreviewId(item.id);
+          if (mode === 'closed' && hoverTimer.current === undefined) {
+            hoverTimer.current = window.setTimeout(() => setMode('preview'), showPanel ? 0 : 80);
+          }
+        }}
+        onClick={() => {
+          clearHoverTimer();
+          setPreviewId('');
+          onSelect(item.id);
+        }} />)}
+    </div> : null}
+    {showPanel && <nav ref={panelRef} className="outline" aria-label={t.documentOutline} inert={mode === 'closed'} onKeyDown={handleKey}
+      onFocus={() => { if (mode === 'preview') setMode('open'); }}>
+      <div className="outline-header">
+        <strong>{t.documentOutline}</strong>
+        <button className="icon-button outline-top" type="button" title={t.backToTop} aria-label={t.backToTop} onClick={onBackToTop}><Icon name="up" size={16} /></button>
+        {foldable.length ? <button className="icon-button" type="button" disabled={Boolean(filter)}
+          title={foldLabel} aria-label={foldLabel} onClick={() => setCollapsed(folded ? new Set() : new Set(foldable.map((item) => item.id)))}>
+          <Icon name={folded ? 'expand' : 'collapse'} />
+        </button> : null}
+        <button className="icon-button outline-pin" type="button" aria-pressed={pinned}
+          aria-label={pinLabel} title={pinLabel} onClick={() => {
+            if (pinned) return onClose();
+            pinOrigin.current = panelRef.current?.getBoundingClientRect() ?? null;
+            setMode('pinned');
+          }}>
+          <Icon name="pin" size={17} />
+        </button>
+        <button className="icon-button" type="button" aria-label={t.close} title={t.close} onClick={onClose}>
+          <Icon name="close" size={16} />
+        </button>
+      </div>
+      <div className="outline-search">
+        <Icon name="search" size={16} />
+        <input ref={inputRef} value={query} onChange={(event) => setQuery(event.target.value)}
+          aria-label={t.searchHeadings} aria-keyshortcuts="Control+Shift+O"
+          placeholder={t.searchHeadings} title={`${t.searchHeadings} (Ctrl+Shift+O)`} />
+        {query ? <button type="button" aria-label={t.clearSearch} onClick={() => { setQuery(''); inputRef.current?.focus(); }}><Icon name="close" size={15} /></button>
+          : <kbd aria-hidden="true">Ctrl+Shift+O</kbd>}
+      </div>
+      {visible.length ? <ol ref={listRef} className="outline-list">
+        {visible.map((section) => {
+          const depth = section.ancestors.length;
+          const expanded = !collapsed.has(section.id);
+          const current = section.id === currentId;
+          return <li key={section.id} className={`outline-row${current ? ' current' : ''}${section.id === previewId ? ' preview' : ''}`}
+            data-depth={depth} style={{ paddingLeft: 6 + (filter ? 0 : depth * 16) }}>
+            {section.branch && !filter ? <button className="outline-fold" type="button" aria-expanded={expanded}
+              aria-label={`${expanded ? t.collapseHeading : t.expandHeading} ${section.text}`} onClick={() => toggle(section.id)}>
+              <Icon name="right" size={14} />
+            </button> : null}
+            <button type="button" className="outline-link" title={section.text}
+              aria-current={current ? 'location' : undefined} onClick={() => onSelect(section.id)}>
+              {filter ? <span className="outline-level">H{section.level}</span> : !section.branch ? <span className="outline-dot" /> : null}
+              <span>{section.text}</span>
+            </button>
+          </li>;
+        })}
+      </ol> : <p className="nav-empty" role="status">{filter ? t.noMatch : t.headingsAppearHere}</p>}
+    </nav>}
+  </div>;
 }

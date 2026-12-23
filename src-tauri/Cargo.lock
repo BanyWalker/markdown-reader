@@ -2116,7 +2116,7 @@ dependencies = [
 
 [[package]]
 name = "md-reader"
-version = "0.1.17"
+version = "0.1.18"
 dependencies = [
  "chardetng",
  "encoding_rs",
