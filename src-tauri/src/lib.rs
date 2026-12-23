@@ -680,6 +680,33 @@ fn take_startup_reader_file(state: tauri::State<PendingReaderFile>) -> Option<Re
     state.0.lock().ok()?.take()
 }
 
+#[cfg(windows)]
+fn set_taskbar_icon(app: &tauri::App) {
+    use windows_sys::Win32::{
+        System::LibraryLoader::GetModuleHandleW,
+        UI::WindowsAndMessaging::{LoadIconW, SendMessageW, ICON_BIG, IDI_APPLICATION, WM_SETICON},
+    };
+
+    let Some(hwnd) = app
+        .get_webview_window("main")
+        .and_then(|window| window.hwnd().ok())
+    else {
+        return;
+    };
+    // Tauri sets ICON_SMALL. Use the EXE's shared icon (resource 32512)
+    // for the taskbar and Alt+Tab, avoiding a cached shell fallback.
+    unsafe {
+        let module = GetModuleHandleW(std::ptr::null());
+        if module.is_null() {
+            return;
+        }
+        let icon = LoadIconW(module, IDI_APPLICATION);
+        if !icon.is_null() {
+            SendMessageW(hwnd.0, WM_SETICON, ICON_BIG as usize, icon as isize);
+        }
+    }
+}
+
 pub fn run() {
     let launch_file = startup_file_path();
 
@@ -689,6 +716,9 @@ pub fn run() {
         .manage(WatchedReaderDirectories(Mutex::new(HashSet::new())))
         .plugin(tauri_plugin_opener::init())
         .setup(move |app| {
+            #[cfg(windows)]
+            set_taskbar_icon(app);
+
             if let Some(path) = launch_file {
                 match load_reader_file(&app.handle(), path) {
                     Ok(reader_file) => {
