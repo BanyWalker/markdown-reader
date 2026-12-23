@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "MD Reader",
-  "version": "0.1.20",
+  "version": "0.1.21",
   "identifier": "com.mdreader.app",
   "build": {
     "beforeDevCommand": "npm run dev:frontend",
@@ -12,7 +12,8 @@
   "app": {
     "windows": [
       {
-        "title": "MD Reader v0.1.20",
+        "title": "MD Reader v0.1.21",
+        "visible": false,
         "width": 1380,
         "height": 900,
         "minWidth": 900,
@@ -32,6 +33,7 @@
     "icon": ["icons/icon.ico", "icons/icon.png"],
     "windows": {
       "nsis": {
+        "installerHooks": "windows/shortcuts.nsh",
         "installerIcon": "icons/icon.ico",
         "uninstallerIcon": "icons/icon.ico"
       }
@@ -53,6 +55,7 @@
       }
     ],
     "resources": {
+      "icons/icon.ico": "md-reader-graphite.ico",
       "assets/WebView2Loader.dll": "WebView2Loader.dll"
     },
     "targets": ["nsis"]

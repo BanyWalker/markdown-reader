@@ -681,6 +681,22 @@ fn take_startup_reader_file(state: tauri::State<PendingReaderFile>) -> Option<Re
 }
 
 #[cfg(windows)]
+fn set_process_app_id(identifier: &str) {
+    use windows_sys::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
+
+    // Use a fresh, stable taskbar group without changing Tauri's data directory.
+    // The Windows shortcuts use the same ID (see windows/shortcuts.nsh).
+    let id: Vec<u16> = format!("{identifier}.Desktop")
+        .encode_utf16()
+        .chain([0])
+        .collect();
+    let result = unsafe { SetCurrentProcessExplicitAppUserModelID(id.as_ptr()) };
+    if result < 0 {
+        eprintln!("Unable to set the taskbar application ID: {result:#x}");
+    }
+}
+
+#[cfg(windows)]
 fn set_taskbar_icon(app: &tauri::App) {
     use windows_sys::Win32::{
         System::LibraryLoader::GetModuleHandleW,
@@ -708,6 +724,9 @@ fn set_taskbar_icon(app: &tauri::App) {
 }
 
 pub fn run() {
+    let context = tauri::generate_context!();
+    #[cfg(windows)]
+    set_process_app_id(&context.config().identifier);
     let launch_file = startup_file_path();
 
     tauri::Builder::default()
@@ -718,6 +737,10 @@ pub fn run() {
         .setup(move |app| {
             #[cfg(windows)]
             set_taskbar_icon(app);
+            // Avoid registering a taskbar button before both icons are ready.
+            if let Some(window) = app.get_webview_window("main") {
+                window.show()?;
+            }
 
             if let Some(path) = launch_file {
                 match load_reader_file(&app.handle(), path) {
@@ -741,6 +764,6 @@ pub fn run() {
             get_reader_file_modified_at,
             take_startup_reader_file
         ])
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("error while running MD Reader");
 }
