@@ -546,8 +546,8 @@ kbd { font: 12px "Segoe UI", sans-serif; }
 .file-item.active .icon-document { color: var(--accent); }
 
 /* Leave the full label width available until this row has an action. */
-.tree-row:is(.active, :hover, :has(:focus-visible)) {
-  --row-end: 34px;
+.tree-row:is(:hover, :has(:focus-visible)) {
+  --row-end: 30px;
   --reveal-opacity: 1;
   --reveal-events: auto;
 }
@@ -563,11 +563,11 @@ kbd { font: 12px "Segoe UI", sans-serif; }
 }
 .file-reveal:is(:hover, :focus-visible):not(:disabled) {
   color: var(--accent);
-  background: var(--paper);
-  box-shadow: 0 1px 3px rgb(0 0 0 / 8%);
+  background: transparent;
 }
 @media (prefers-reduced-motion: no-preference) {
-  .file-reveal { transition: opacity 100ms ease-out, background-color 120ms, color 120ms; }
+  .file-reveal { transition: color 120ms; }
+  .tree-row:hover .file-reveal { transition: opacity 100ms ease-out, color 120ms; }
 }
 
 .history { display: flex; flex-direction: column; min-height: 0; }

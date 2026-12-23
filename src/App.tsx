@@ -2077,7 +2077,7 @@ function FileList({ files, pending, directoryPath, activePath, revealActiveDirec
   function renderRevealButton(path: string, name: string) {
     return <button type="button" className="icon-button file-reveal" onClick={() => onReveal(path)}
       aria-label={t.revealFile(name)} title={t.revealFileTitle}>
-      <Icon name="reveal" size={17} />
+      <Icon name="reveal" size={14} />
     </button>;
   }
 
